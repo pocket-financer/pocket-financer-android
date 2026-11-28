@@ -70,6 +70,7 @@ class PipelineServiceTest {
         coordinator = mockk()
         grammarPreferences = mockk()
         every { grammarPreferences.gbnfGrammarEnabled } returns MutableStateFlow(false)
+        every { grammarPreferences.strictSpanCoordinates } returns MutableStateFlow(false)
         lease = mockk()
         every { lease.model } returns SlmModelSpec(
             modelId = "test-selector",
@@ -83,7 +84,7 @@ class PipelineServiceTest {
         coEvery {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any()
+                any(), any(), any(), any()
             )
         } returns snapshot
         pipeline = PipelineService(
@@ -114,6 +115,7 @@ class PipelineServiceTest {
         coVerify(exactly = 0) { store.admitForProcessing(any(), any()) }
         verify(exactly = 0) { configuration.confirmedPrimaryCurrency() }
         verify(exactly = 0) { grammarPreferences.gbnfGrammarEnabled }
+        verify(exactly = 0) { grammarPreferences.strictSpanCoordinates }
         assertNoNewExtraction()
     }
 
@@ -170,7 +172,7 @@ class PipelineServiceTest {
         coVerify(exactly = 0) {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any()
+                any(), any(), any(), any()
             )
         }
         coVerify(exactly = 0) { coordinator.processAdmitted(any(), any(), any(), any(), any()) }
@@ -197,10 +199,12 @@ class PipelineServiceTest {
     }
 
     @Test
-    fun `distinct new admissions snapshot the selected grammar setting`() = runTest {
+    fun `distinct new admissions snapshot the selected grammar and strict span coordinate settings`() = runTest {
         every { configuration.confirmedPrimaryCurrency() } returns "INR"
-        val enabled = MutableStateFlow(false)
-        every { grammarPreferences.gbnfGrammarEnabled } returns enabled
+        val grammarEnabled = MutableStateFlow(false)
+        val strictSpanCoordinates = MutableStateFlow(false)
+        every { grammarPreferences.gbnfGrammarEnabled } returns grammarEnabled
+        every { grammarPreferences.strictSpanCoordinates } returns strictSpanCoordinates
         coEvery { coordinator.processAdmitted(any(), snapshot, any(), lease, any()) } returns
             SmsProcessingOutcome.RetainedForReview(snapshot.operationId, "review-id", emptyList())
 
@@ -208,11 +212,12 @@ class PipelineServiceTest {
         coVerify(exactly = 1) {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), false
+                any(), any(), false, false
             )
         }
 
-        enabled.value = true
+        grammarEnabled.value = true
+        strictSpanCoordinates.value = true
         pipeline.processSingle(
             message().copy(providerMessageId = "another-provider-id"),
             lease,
@@ -221,7 +226,7 @@ class PipelineServiceTest {
         coVerify(exactly = 1) {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), true
+                any(), any(), true, true
             )
         }
     }
@@ -381,9 +386,12 @@ class PipelineServiceTest {
             null
         )
         val enabled = MutableStateFlow(false)
+        val strictSpan = MutableStateFlow(false)
         every { grammarPreferences.gbnfGrammarEnabled } returns enabled
+        every { grammarPreferences.strictSpanCoordinates } returns strictSpan
         for (trigger in listOf("manual", "historical", "realtime")) {
             enabled.value = !enabled.value
+            strictSpan.value = !strictSpan.value
             val result = if (trigger == "realtime") {
                 pipeline.processSingle(message(), trigger = trigger)
             } else {
@@ -394,6 +402,7 @@ class PipelineServiceTest {
         assertNoNewExtraction()
         verify(exactly = 0) { configuration.confirmedPrimaryCurrency() }
         verify(exactly = 0) { grammarPreferences.gbnfGrammarEnabled }
+        verify(exactly = 0) { grammarPreferences.strictSpanCoordinates }
     }
 
     @Test
@@ -500,6 +509,7 @@ class PipelineServiceTest {
         )
         every { configuration.confirmedPrimaryCurrency() } returns "INR"
         every { grammarPreferences.gbnfGrammarEnabled } returns MutableStateFlow(true)
+        every { grammarPreferences.strictSpanCoordinates } returns MutableStateFlow(true)
         coEvery { coordinator.process(any(), snapshot, any()) } returns
             SmsProcessingOutcome.RetainedForReview(snapshot.operationId, "review-id", emptyList())
 
@@ -508,7 +518,7 @@ class PipelineServiceTest {
         coVerify(exactly = 1) {
             snapshotFactory.create(
                 any(), "retry", "INR", listOf("core-en", "india"), any(), any(), source.admittedAt,
-                any(), "llama.cpp-jni", any(), parent.stableEventId, parent.id, any(), true
+                any(), "llama.cpp-jni", any(), parent.stableEventId, parent.id, any(), true, true
             )
         }
     }
@@ -528,7 +538,8 @@ class PipelineServiceTest {
                     extractorIneligibilityReason = "runtime_unavailable",
                     modelIdentifier = null,
                     modelFileSha256 = null,
-                    grammarEnabled = true
+                    grammarEnabled = true,
+                    strictSpanCoordinates = true
                 )
             )
         }
@@ -542,7 +553,7 @@ class PipelineServiceTest {
         coEvery {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any()
+                any(), any(), any(), any()
             )
         } returns retrySnapshot
         coEvery { coordinator.process(any(), retrySnapshot, any()) } returns
@@ -566,6 +577,7 @@ class PipelineServiceTest {
                 parent.stableEventId,
                 parent.id,
                 any(),
+                true,
                 true
             )
         }
@@ -602,7 +614,7 @@ class PipelineServiceTest {
         coVerify(exactly = 0) {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any()
+                any(), any(), any(), any()
             )
         }
         coVerify(exactly = 0) { coordinator.processAdmitted(any(), any(), any(), any(), any()) }
@@ -704,6 +716,7 @@ class PipelineServiceTest {
                 promptHash = "d".repeat(64),
                 grammarHash = "e".repeat(64),
                 grammarEnabled = false,
+                strictSpanCoordinates = false,
                 validationProfileHash = "f".repeat(64),
                 rolloutMode = "automatic"
             ),

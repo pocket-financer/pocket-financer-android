@@ -100,6 +100,46 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun `strict span coordinate preference is exposed and updated through settings state`() =
+        runTest(dispatcher) {
+            assertFalse(SettingsUiState().strictSpanCoordinates)
+            val fixture = fixture(strictSpanCoordinatesInitiallyEnabled = false)
+            val viewModel = fixture.createViewModel()
+
+            runCurrent()
+            assertFalse(viewModel.state.value.strictSpanCoordinates)
+
+            viewModel.setStrictSpanCoordinates(true)
+            runCurrent()
+
+            assertTrue(viewModel.state.value.strictSpanCoordinates)
+
+            viewModel.setStrictSpanCoordinates(false)
+            runCurrent()
+
+            assertFalse(viewModel.state.value.strictSpanCoordinates)
+        }
+
+    @Test
+    fun `failed strict span coordinate persistence leaves observed value and surfaces recovery copy`() =
+        runTest(dispatcher) {
+            val fixture = fixture(strictSpanCoordinatesInitiallyEnabled = false)
+            every {
+                fixture.preferences.setStrictSpanCoordinates(true)
+            } throws IllegalStateException("preference storage unavailable")
+            val viewModel = fixture.createViewModel()
+            runCurrent()
+
+            viewModel.setStrictSpanCoordinates(true)
+
+            assertFalse(viewModel.state.value.strictSpanCoordinates)
+            assertTrue(
+                viewModel.state.value.strictSpanCoordinatesError
+                    ?.contains("was not changed") == true
+            )
+        }
+
+    @Test
     fun `active initial setup blocks an upgrade at click time`() =
         runTest(dispatcher) {
             val fixture = fixture(initialSetupModelPrepared = true)
@@ -720,6 +760,7 @@ class SettingsViewModelTest {
 
     private fun fixture(
         gbnfInitiallyEnabled: Boolean = true,
+        strictSpanCoordinatesInitiallyEnabled: Boolean = false,
         automaticProcessingInitiallyEnabled: Boolean =
             AutomaticProcessingPreferences.DEFAULT_ENABLED,
         modelLoaded: Boolean = false,
@@ -737,6 +778,7 @@ class SettingsViewModelTest {
         val downloaderState = MutableStateFlow(ModelDownloader.DownloadState())
         val selectedModelResidency = mockk<SelectedModelResidency>(relaxed = true)
         val gbnf = MutableStateFlow(gbnfInitiallyEnabled)
+        val strictSpanCoordinates = MutableStateFlow(strictSpanCoordinatesInitiallyEnabled)
         val automaticProcessing = MutableStateFlow(automaticProcessingInitiallyEnabled)
         val transactionRepository = mockk<TransactionRepository>(relaxed = true)
         val smsWorkController = mockk<SmsWorkController>(relaxed = true)
@@ -815,6 +857,10 @@ class SettingsViewModelTest {
         every { preferences.setGbnfGrammarEnabled(any()) } answers {
             gbnf.value = firstArg()
         }
+        every { preferences.strictSpanCoordinates } returns strictSpanCoordinates
+        every { preferences.setStrictSpanCoordinates(any()) } answers {
+            strictSpanCoordinates.value = firstArg()
+        }
         every { deviceCapabilities.assessDevice() } returns testDeviceInfo()
         every { storage.modelDirectory } returns models
         every { storage.modelFile(any()) } answers { File(models, firstArg<String>()) }
@@ -842,6 +888,7 @@ class SettingsViewModelTest {
             storage = storage,
             preferences = preferences,
             gbnf = gbnf,
+            strictSpanCoordinates = strictSpanCoordinates,
             automaticProcessingPreferences = automaticProcessingPreferences,
             automaticProcessing = automaticProcessing,
             transactionRepository = transactionRepository,
@@ -872,6 +919,7 @@ class SettingsViewModelTest {
         val storage: SlmModelStorage,
         val preferences: SlmProcessingPreferences,
         val gbnf: MutableStateFlow<Boolean>,
+        val strictSpanCoordinates: MutableStateFlow<Boolean>,
         val automaticProcessingPreferences: AutomaticProcessingPreferences,
         val automaticProcessing: MutableStateFlow<Boolean>,
         val transactionRepository: TransactionRepository,

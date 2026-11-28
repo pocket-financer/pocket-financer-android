@@ -43,8 +43,8 @@ flowchart LR
 1. **Admission & Snapshot (`SmsOperationSnapshotFactory`, `SmsProcessingStore`)**:
    Persists the unchanged SMS body, sender, source identity, immutable receipt
    timestamp, release manifest hash, currency/profile hashes, per-operation GBNF
-   grammar flag (default `false`), and real GGUF SHA-256 model identity into an
-   owner-claimed operation row.
+   grammar and strict span-coordinate flags (both default `false`), and real
+   GGUF SHA-256 model identity into an owner-claimed operation row.
 2. **Pre-SLM Exclusion (`SmsPrefilter` / `sms-prefilter/1`)**:
    Deterministically excludes empty bodies, no-digit messages, gaming promos,
    collect/mandate requests, OTP/verification codes, telecom/data alerts,
@@ -65,8 +65,10 @@ flowchart LR
    boundaries, recording `runtime_mode_violation` without storing or displaying
    violating output. No thinking fallback exists.
 5. **Strict Host Validation & Normalization (`SmsExtractorValidator`, `SmsExtractorNormalizer`)**:
-   Validates schema, UTF-8 byte limits, exact Unicode-scalar spans against the
-   unchanged source text, and exact minor-unit money parsing (`CurrencyProfileRegistry`).
+   Validates schema, UTF-8 byte limits, verbatim Unicode-scalar spans against the
+   unchanged source text (enforcing exact model-reported coordinates only when
+   `strictSpanCoordinates` is enabled for the operation), and exact minor-unit
+   money parsing (`CurrencyProfileRegistry`).
    If validation or normalization fails, safely grounded partial fields are
    collected independently for Review.
 6. **Account Resolution, Duplicate Window & Routing**:

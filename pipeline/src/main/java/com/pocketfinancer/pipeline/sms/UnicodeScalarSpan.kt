@@ -1,5 +1,7 @@
 package com.pocketfinancer.pipeline.sms
 
+import kotlin.math.abs
+
 /** A half-open source range expressed in Unicode scalars, never UTF-16 units. */
 data class UnicodeScalarSpan(val start: Int, val end: Int, val text: String) {
     init {
@@ -35,7 +37,52 @@ object UnicodeScalarSpans {
         return if (slice == exactText) UnicodeScalarSpan(start, end, slice) else null
     }
 
-    private fun hasMalformedUtf16(source: String): Boolean {
+    fun resolve(
+        source: String,
+        start: Int,
+        end: Int,
+        exactText: String,
+        strictCoordinates: Boolean
+    ): UnicodeScalarSpan? {
+        if (exactText.isEmpty() || hasMalformedUtf16(source) || hasMalformedUtf16(exactText)) {
+            return null
+        }
+        if (strictCoordinates) {
+            return validate(source, start, end, exactText)
+        }
+        if (start >= 0 && end > start && slice(source, start, end) == exactText) {
+            return UnicodeScalarSpan(start, end, exactText)
+        }
+        val exactScalarCount = exactText.codePointCount(0, exactText.length)
+        var bestStart = -1
+        var bestEnd = -1
+        var bestDistance = Long.MAX_VALUE
+        var scalar = 0
+        var index = 0
+        while (index < source.length) {
+            if (
+                source.length - index >= exactText.length &&
+                source.regionMatches(index, exactText, 0, exactText.length, ignoreCase = false)
+            ) {
+                val occEnd = scalar + exactScalarCount
+                if (start < 0) {
+                    return UnicodeScalarSpan(scalar, occEnd, exactText)
+                }
+                val distance = abs(scalar.toLong() - start.toLong())
+                if (distance < bestDistance) {
+                    bestDistance = distance
+                    bestStart = scalar
+                    bestEnd = occEnd
+                }
+            }
+            val codePoint = source.codePointAt(index)
+            index += Character.charCount(codePoint)
+            scalar++
+        }
+        return if (bestStart >= 0) UnicodeScalarSpan(bestStart, bestEnd, exactText) else null
+    }
+
+    internal fun hasMalformedUtf16(source: String): Boolean {
         var index = 0
         while (index < source.length) {
             val current = source[index]

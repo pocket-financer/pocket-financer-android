@@ -17,14 +17,16 @@ class SmsExtractorValidatorTest {
                 val error = assertFailsWith<SmsExtractorValidationException> {
                     SmsExtractorValidator.validate(
                         vector.getJSONObject("model_output").toString(),
-                        vector.getString("sms_body")
+                        vector.getString("sms_body"),
+                        strictSpanCoordinates = true
                     )
                 }
                 assertEquals(expectedReason, error.reasonCode, vector.getString("id"))
             } else {
                 val parsed = SmsExtractorValidator.validate(
                     vector.getJSONObject("model_output").toString(),
-                    vector.getString("sms_body")
+                    vector.getString("sms_body"),
+                    strictSpanCoordinates = true
                 )
                 val expected = vector.getJSONObject("expected")
                 when (expected.getString("decision")) {
@@ -99,8 +101,169 @@ class SmsExtractorValidatorTest {
             "{\u2003\"decision\":\"none\"}",
             "{\"decision\":\"posted\",\"amount\":{\"value\":\"75.00\",\"currency\":\"INR\",\"evidence\":{\"start_scalar\":0,\"end_scalar\":3,\"text\":\"BAD\"}},\"direction\":{\"value\":\"debit\",\"evidence\":{\"start_scalar\":10,\"end_scalar\":17,\"text\":\"debited\"}},\"account\":{\"reference\":\"XX1234\",\"evidence\":{\"start_scalar\":18,\"end_scalar\":24,\"text\":\"XX1234\"}},\"counterparty\":null}"
         ).forEach { raw ->
-            assertFailsWith<SmsExtractorValidationException> { SmsExtractorValidator.validate(raw, source) }
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(raw, source, strictSpanCoordinates = true)
+            }
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(raw, source, strictSpanCoordinates = false)
+            }
         }
+    }
+
+    @Test fun `strict mode rejects off-by-one, out-of-bounds, and negative offsets while relaxed mode resolves verbatim text`() {
+        val source = "INR 75.00 debited XX1234"
+        val offByOneRaw =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":1,"end_scalar":10,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":19,"end_scalar":25,"text":"XX1234"}},"counterparty":null}"""
+        val outOfBoundsRaw =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":999,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val negativeHintRaw =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":-1,"end_scalar":-1,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":15,"end_scalar":10,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":-5,"end_scalar":0,"text":"XX1234"}},"counterparty":null}"""
+
+        assertEquals(
+            "extractor_evidence_mismatch",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(offByOneRaw, source, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(outOfBoundsRaw, source, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(negativeHintRaw, source, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+
+        listOf(offByOneRaw, outOfBoundsRaw, negativeHintRaw).forEach { raw ->
+            val posted = assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(raw, source)
+            )
+            assertEquals(UnicodeScalarSpan(0, 9, "INR 75.00"), posted.amount.evidence)
+            assertEquals(UnicodeScalarSpan(10, 17, "debited"), posted.direction.evidence)
+            assertEquals(UnicodeScalarSpan(18, 24, "XX1234"), posted.account.evidence)
+        }
+    }
+
+    @Test fun `relaxed mode resolves nearest occurrence, tie-breaks to smaller offset, and handles emoji scalar offsets`() {
+        val multiSource = "INR 100.00 debited from XX1234; fee INR 100.00 on XX1234"
+        // Equidistant between 0 and 36: midpoint 18 ties and breaks to smaller offset (0).
+        val tieBreakRaw =
+            """{"decision":"posted","amount":{"value":"100.00","currency":"INR","evidence":{"start_scalar":18,"end_scalar":28,"text":"INR 100.00"}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":49,"end_scalar":55,"text":"XX1234"}},"counterparty":null}"""
+        val tieResult = assertIs<SmsExtractorResult.Posted>(
+            SmsExtractorValidator.validate(tieBreakRaw, multiSource)
+        )
+        assertEquals(UnicodeScalarSpan(0, 10, "INR 100.00"), tieResult.amount.evidence)
+        assertEquals(UnicodeScalarSpan(50, 56, "XX1234"), tieResult.account.evidence)
+
+        // Offset 19 is closer to second occurrence at 36 than first at 0.
+        val nearestSecondRaw =
+            """{"decision":"posted","amount":{"value":"100.00","currency":"INR","evidence":{"start_scalar":19,"end_scalar":29,"text":"INR 100.00"}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":-1,"end_scalar":-1,"text":"XX1234"}},"counterparty":null}"""
+        val nearestResult = assertIs<SmsExtractorResult.Posted>(
+            SmsExtractorValidator.validate(nearestSecondRaw, multiSource)
+        )
+        assertEquals(UnicodeScalarSpan(36, 46, "INR 100.00"), nearestResult.amount.evidence)
+        assertEquals(UnicodeScalarSpan(24, 30, "XX1234"), nearestResult.account.evidence)
+
+        // Non-BMP emoji: model sends UTF-16 indices (off by +1) and relaxed mode recovers exact scalar offsets.
+        val emojiSource = "Alert 💳: INR 1,250.00 debited from a/c XX1234 at Café."
+        val utf16CoordsRaw =
+            """{"decision":"posted","amount":{"value":"1250.00","currency":"INR","evidence":{"start_scalar":10,"end_scalar":22,"text":"INR 1,250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":23,"end_scalar":30,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":40,"end_scalar":46,"text":"XX1234"}},"counterparty":{"value":"Café","evidence":{"start_scalar":50,"end_scalar":54,"text":"Café"}}}"""
+        val emojiResult = assertIs<SmsExtractorResult.Posted>(
+            SmsExtractorValidator.validate(utf16CoordsRaw, emojiSource)
+        )
+        assertEquals(UnicodeScalarSpan(9, 21, "INR 1,250.00"), emojiResult.amount.evidence)
+        assertEquals(UnicodeScalarSpan(22, 29, "debited"), emojiResult.direction.evidence)
+        assertEquals(UnicodeScalarSpan(39, 45, "XX1234"), emojiResult.account.evidence)
+        assertEquals(UnicodeScalarSpan(49, 53, "Café"), emojiResult.counterparty?.evidence)
+
+        // Overlapping scan and malformed/case-sensitive checks via UnicodeScalarSpans.resolve
+        assertEquals(
+            UnicodeScalarSpan(3, 5, "aa"),
+            UnicodeScalarSpans.resolve("💳aaaa", 3, 4, "aa", strictCoordinates = false)
+        )
+        assertEquals(
+            UnicodeScalarSpan(1, 3, "aa"),
+            UnicodeScalarSpans.resolve("💳aaaa", -1, -1, "aa", strictCoordinates = false)
+        )
+        assertNull(UnicodeScalarSpans.resolve("INR 100", 0, 7, "inr 100", strictCoordinates = false))
+        assertNull(UnicodeScalarSpans.resolve("INR 100", 0, 0, "", strictCoordinates = false))
+        assertNull(UnicodeScalarSpans.resolve("A\uD800B", 0, 1, "A", strictCoordinates = false))
+        assertNull(UnicodeScalarSpans.resolve("AB", 0, 1, "\uD800", strictCoordinates = false))
+    }
+
+    @Test fun `relaxed mode still rejects hallucinated text, empty text, non-int coords, and invalid evidence keys`() {
+        val source = "INR 75.00 debited XX1234"
+        val hallucinatedText =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 99.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val emptyText =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":""}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val floatCoord =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0.0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val stringCoord =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":"0","end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val extraKey =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00","extra":1}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+
+        assertEquals(
+            "extractor_evidence_mismatch",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(hallucinatedText, source)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_evidence_mismatch",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(emptyText, source)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(floatCoord, source)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(stringCoord, source)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_evidence_invalid",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(extraKey, source)
+            }.reasonCode
+        )
+    }
+
+    @Test fun `partial collector recovers fields with wrong offsets in relaxed mode but rejects them in strict mode`() {
+        val source = "INR 75.00 XX1234 at SHOP"
+        val raw =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":1,"end_scalar":10,"text":"INR 75.00"}},"account":{"reference":"XX1234","evidence":{"start_scalar":-1,"end_scalar":-1,"text":"XX1234"}},"counterparty":{"value":"MISSING","evidence":{"start_scalar":20,"end_scalar":27,"text":"MISSING"}}}"""
+
+        val relaxedFields = SmsExtractorValidator.collectGroundedFields(
+            raw = raw,
+            source = source,
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india"),
+            strictSpanCoordinates = false
+        )
+        assertEquals(listOf("amount", "account"), relaxedFields.map { it.field })
+        assertEquals(UnicodeScalarSpan(0, 9, "INR 75.00"), relaxedFields[0].sourceSpan)
+        assertEquals(UnicodeScalarSpan(10, 16, "XX1234"), relaxedFields[1].sourceSpan)
+
+        val strictFields = SmsExtractorValidator.collectGroundedFields(
+            raw = raw,
+            source = source,
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india"),
+            strictSpanCoordinates = true
+        )
+        assertEquals(emptyList(), strictFields)
     }
 
     @Test fun `rejects unsupported precision and overflow without floating point`() {

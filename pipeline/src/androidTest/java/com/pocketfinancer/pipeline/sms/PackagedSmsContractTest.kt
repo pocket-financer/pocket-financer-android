@@ -2,7 +2,9 @@ package com.pocketfinancer.pipeline.sms
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,5 +30,24 @@ class PackagedSmsContractTest {
         )
         assertTrue(SmsContractAssets.readExtractorPrompt(assets).isNotBlank())
         assertTrue(SmsContractAssets.readExtractorGrammar(assets).contains("root ::="))
+        val validationProfile = JSONObject(
+            SmsContractAssets.readProfileJson(
+                assets,
+                SmsContractAssets.EXTRACTOR_VALIDATION_PROFILE_PATH
+            )
+        )
+        assertFalse(
+            validationProfile.getJSONObject("span_coordinates")
+                .getBoolean("strict_coordinates_default")
+        )
+        val configSchema = JSONObject(
+            SmsContractAssets.readProfileJson(assets, "schemas/processing-config.schema.json")
+        )
+        assertTrue(
+            configSchema.getJSONObject("properties")
+                .getJSONObject("extractor")
+                .getJSONObject("properties")
+                .has("strict_span_coordinates")
+        )
     }
 }

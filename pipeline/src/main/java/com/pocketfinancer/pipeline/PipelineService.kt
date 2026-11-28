@@ -269,6 +269,8 @@ class PipelineService @Inject constructor(
             ?: "android-device"
         val grammarEnabled = originalConfig?.grammarEnabled
             ?: slmProcessingPreferences.gbnfGrammarEnabled.value
+        val strictSpanCoordinates = originalConfig?.strictSpanCoordinates
+            ?: slmProcessingPreferences.strictSpanCoordinates.value
         val snapshot = snapshotFactory.create(
             source = reference,
             trigger = "retry",
@@ -282,7 +284,8 @@ class PipelineService @Inject constructor(
             deviceCohort = deviceCohort,
             stableEventId = retry.operation.stableEventId,
             parentOperationId = retry.operation.id,
-            grammarEnabled = grammarEnabled
+            grammarEnabled = grammarEnabled,
+            strictSpanCoordinates = strictSpanCoordinates
         )
         return mapOutcome(smsProcessingCoordinator.process(reference, snapshot))
     }
@@ -323,7 +326,8 @@ class PipelineService @Inject constructor(
                 deviceCohort = android.os.Build.MODEL?.takeIf { it.isNotBlank() }
                     ?: "android-device",
                 now = now,
-                grammarEnabled = slmProcessingPreferences.gbnfGrammarEnabled.value
+                grammarEnabled = slmProcessingPreferences.gbnfGrammarEnabled.value,
+                strictSpanCoordinates = slmProcessingPreferences.strictSpanCoordinates.value
             )
             createdSnapshot = snapshot
             snapshot.operationId

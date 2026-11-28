@@ -3,7 +3,12 @@ package com.pocketfinancer.pipeline.sms
 /** Strict, deliberately small JSON parser for the frozen extractor wire shape.
  * org.json is unsuitable here because it accepts duplicate keys and trailing data. */
 object SmsExtractorValidator {
-    fun validate(raw: String, source: String, byteLimit: Int = 16_384): SmsExtractorResult {
+    fun validate(
+        raw: String,
+        source: String,
+        byteLimit: Int = 16_384,
+        strictSpanCoordinates: Boolean = false
+    ): SmsExtractorResult {
         val root = strictDocument(raw, byteLimit)
         val objectValue = root as? JsonValue.Obj ?: fail("extractor_output_not_object")
         val decision = string(
@@ -28,7 +33,7 @@ object SmsExtractorValidator {
                 )
                 SmsExtractorResult.Abstain
             }
-            "posted" -> posted(objectValue, source)
+            "posted" -> posted(objectValue, source, strictSpanCoordinates)
             else -> fail("extractor_unknown_decision")
         }
     }
@@ -42,16 +47,19 @@ object SmsExtractorValidator {
         source: String,
         primaryCurrency: String,
         enabledProfiles: List<String>,
-        byteLimit: Int = 16_384
+        byteLimit: Int = 16_384,
+        strictSpanCoordinates: Boolean = false
     ): List<SmsPartialFieldEvidence> = runCatching {
         val root = strictDocument(raw, byteLimit) as? JsonValue.Obj ?: return emptyList()
         val decision = (root.values["decision"] as? JsonValue.Str)?.value
         if (decision != "posted") return emptyList()
         buildList {
-            partialAmount(root, source, primaryCurrency, enabledProfiles)?.let(::add)
-            partialDirection(root, source)?.let(::add)
-            partialAccount(root, source)?.let(::add)
-            partialCounterparty(root, source)?.let(::add)
+            partialAmount(
+                root, source, primaryCurrency, enabledProfiles, strictSpanCoordinates
+            )?.let(::add)
+            partialDirection(root, source, strictSpanCoordinates)?.let(::add)
+            partialAccount(root, source, strictSpanCoordinates)?.let(::add)
+            partialCounterparty(root, source, strictSpanCoordinates)?.let(::add)
         }
     }.getOrDefault(emptyList())
 
@@ -59,7 +67,8 @@ object SmsExtractorValidator {
         root: JsonValue.Obj,
         source: String,
         primaryCurrency: String,
-        enabledProfiles: List<String>
+        enabledProfiles: List<String>,
+        strictSpanCoordinates: Boolean
     ): SmsPartialFieldEvidence? = partialField {
         val amount = root.values["amount"] as? JsonValue.Obj
             ?: fail("extractor_amount_invalid")
@@ -67,7 +76,11 @@ object SmsExtractorValidator {
         val extracted = ExtractedAmount(
             nonEmptyString(amount, "value", "extractor_amount_invalid"),
             nonEmptyString(amount, "currency", "extractor_currency_invalid"),
-            span(obj(amount, "evidence", "extractor_amount_invalid"), source)
+            span(
+                obj(amount, "evidence", "extractor_amount_invalid"),
+                source,
+                strictSpanCoordinates
+            )
         )
         val normalized = runCatching {
             SmsExtractorNormalizer.normalizeAmountField(
@@ -87,14 +100,19 @@ object SmsExtractorValidator {
 
     private fun partialDirection(
         root: JsonValue.Obj,
-        source: String
+        source: String,
+        strictSpanCoordinates: Boolean
     ): SmsPartialFieldEvidence? = partialField {
         val direction = root.values["direction"] as? JsonValue.Obj
             ?: fail("extractor_direction_invalid")
         exactKeys(direction, setOf("value", "evidence"), "extractor_direction_invalid")
         val extracted = ExtractedDirection(
             nonEmptyString(direction, "value", "extractor_direction_invalid"),
-            span(obj(direction, "evidence", "extractor_direction_invalid"), source)
+            span(
+                obj(direction, "evidence", "extractor_direction_invalid"),
+                source,
+                strictSpanCoordinates
+            )
         )
         val normalized = runCatching {
             SmsExtractorNormalizer.normalizeDirectionField(extracted)
@@ -110,7 +128,8 @@ object SmsExtractorValidator {
 
     private fun partialAccount(
         root: JsonValue.Obj,
-        source: String
+        source: String,
+        strictSpanCoordinates: Boolean
     ): SmsPartialFieldEvidence? = partialField {
         val account = root.values["account"] as? JsonValue.Obj
             ?: fail("extractor_account_reference_invalid")
@@ -121,7 +140,11 @@ object SmsExtractorValidator {
         )
         val extracted = ExtractedAccount(
             nonEmptyString(account, "reference", "extractor_account_reference_invalid"),
-            span(obj(account, "evidence", "extractor_account_reference_invalid"), source)
+            span(
+                obj(account, "evidence", "extractor_account_reference_invalid"),
+                source,
+                strictSpanCoordinates
+            )
         )
         val normalized = runCatching {
             SmsExtractorNormalizer.normalizeAccountField(extracted)
@@ -137,7 +160,8 @@ object SmsExtractorValidator {
 
     private fun partialCounterparty(
         root: JsonValue.Obj,
-        source: String
+        source: String,
+        strictSpanCoordinates: Boolean
     ): SmsPartialFieldEvidence? {
         if (root.values["counterparty"] == null || root.values["counterparty"] == JsonValue.Null) {
             return null
@@ -152,7 +176,11 @@ object SmsExtractorValidator {
             )
             val extracted = ExtractedCounterparty(
                 nonEmptyString(counterparty, "value", "extractor_counterparty_invalid"),
-                span(obj(counterparty, "evidence", "extractor_counterparty_invalid"), source)
+                span(
+                    obj(counterparty, "evidence", "extractor_counterparty_invalid"),
+                    source,
+                    strictSpanCoordinates
+                )
             )
             val normalized = runCatching {
                 SmsExtractorNormalizer.normalizeCounterpartyField(extracted)
@@ -176,7 +204,7 @@ object SmsExtractorValidator {
     }
 
     private fun strictDocument(raw: String, byteLimit: Int): JsonValue {
-        if (hasUnpairedSurrogate(raw)) fail("extractor_malformed_json")
+        if (UnicodeScalarSpans.hasMalformedUtf16(raw)) fail("extractor_malformed_json")
         if (raw.toByteArray(Charsets.UTF_8).size > byteLimit) fail("runtime_output_truncated")
         return try {
             StrictJson(raw).document()
@@ -185,7 +213,11 @@ object SmsExtractorValidator {
         }
     }
 
-    private fun posted(root: JsonValue.Obj, source: String): SmsExtractorResult.Posted {
+    private fun posted(
+        root: JsonValue.Obj,
+        source: String,
+        strictSpanCoordinates: Boolean
+    ): SmsExtractorResult.Posted {
         val required = setOf("decision", "amount", "direction", "account", "counterparty")
         if (root.values.keys != required) {
             when {
@@ -217,7 +249,11 @@ object SmsExtractorValidator {
             exactKeys(it, setOf("value", "evidence"), "extractor_counterparty_invalid")
             ExtractedCounterparty(
                 nonEmptyString(it, "value", "extractor_counterparty_invalid"),
-                span(obj(it, "evidence", "extractor_counterparty_invalid"), source)
+                span(
+                    obj(it, "evidence", "extractor_counterparty_invalid"),
+                    source,
+                    strictSpanCoordinates
+                )
             )
         } ?: fail("extractor_counterparty_invalid")
         val currency = nonEmptyString(amount, "currency", "extractor_currency_invalid")
@@ -237,11 +273,19 @@ object SmsExtractorValidator {
             ExtractedAmount(
                 nonEmptyString(amount, "value", "extractor_amount_invalid"),
                 currency,
-                span(obj(amount, "evidence", "extractor_amount_invalid"), source)
+                span(
+                    obj(amount, "evidence", "extractor_amount_invalid"),
+                    source,
+                    strictSpanCoordinates
+                )
             ),
             ExtractedDirection(
                 directionValue,
-                span(obj(direction, "evidence", "extractor_direction_invalid"), source)
+                span(
+                    obj(direction, "evidence", "extractor_direction_invalid"),
+                    source,
+                    strictSpanCoordinates
+                )
             ),
             ExtractedAccount(
                 nonEmptyString(
@@ -251,26 +295,44 @@ object SmsExtractorValidator {
                 ),
                 span(
                     obj(account, "evidence", "extractor_account_reference_invalid"),
-                    source
+                    source,
+                    strictSpanCoordinates
                 )
             ),
             counterparty
         )
     }
 
-    private fun span(value: JsonValue.Obj, source: String): UnicodeScalarSpan {
+    private fun span(
+        value: JsonValue.Obj,
+        source: String,
+        strictSpanCoordinates: Boolean
+    ): UnicodeScalarSpan {
         exactKeys(
             value,
             setOf("start_scalar", "end_scalar", "text"),
             "extractor_evidence_invalid"
         )
-        val start = integer(value, "start_scalar")
-        val end = integer(value, "end_scalar")
-        val text = string(value, "text", "extractor_evidence_mismatch")
-        val exact = UnicodeScalarSpans.slice(source, start, end)
-            ?: fail("extractor_evidence_out_of_bounds")
-        if (text != exact) fail("extractor_evidence_mismatch")
-        return UnicodeScalarSpan(start, end, exact)
+        val start = integer(value, "start_scalar", allowNegative = !strictSpanCoordinates)
+        val end = integer(value, "end_scalar", allowNegative = !strictSpanCoordinates)
+        if (strictSpanCoordinates) {
+            val text = string(value, "text", "extractor_evidence_mismatch")
+            val exact = UnicodeScalarSpans.slice(source, start, end)
+                ?: fail("extractor_evidence_out_of_bounds")
+            if (text != exact) fail("extractor_evidence_mismatch")
+            return UnicodeScalarSpan(start, end, exact)
+        }
+        val text = nonEmptyString(value, "text", "extractor_evidence_mismatch")
+        if (UnicodeScalarSpans.hasMalformedUtf16(source)) {
+            fail("extractor_evidence_out_of_bounds")
+        }
+        return UnicodeScalarSpans.resolve(
+            source = source,
+            start = start,
+            end = end,
+            exactText = text,
+            strictCoordinates = false
+        ) ?: fail("extractor_evidence_mismatch")
     }
 
     private fun exactKeys(
@@ -286,28 +348,15 @@ object SmsExtractorValidator {
         (value.values[key] as? JsonValue.Str)?.value ?: fail(reason)
     private fun nonEmptyString(value: JsonValue.Obj, key: String, reason: String): String =
         string(value, key, reason).takeIf { it.isNotEmpty() } ?: fail(reason)
-    private fun integer(value: JsonValue.Obj, key: String): Int =
-        (value.values[key] as? JsonValue.Num)?.raw?.toIntOrNull()?.takeIf { it >= 0 }
+    private fun integer(
+        value: JsonValue.Obj,
+        key: String,
+        allowNegative: Boolean = false
+    ): Int {
+        val parsed = (value.values[key] as? JsonValue.Num)?.raw?.toIntOrNull()
             ?: fail("extractor_evidence_out_of_bounds")
-    private fun hasUnpairedSurrogate(value: String): Boolean {
-        var index = 0
-        while (index < value.length) {
-            val current = value[index]
-            when {
-                Character.isHighSurrogate(current) -> {
-                    if (
-                        index + 1 >= value.length ||
-                        !Character.isLowSurrogate(value[index + 1])
-                    ) {
-                        return true
-                    }
-                    index += 2
-                }
-                Character.isLowSurrogate(current) -> return true
-                else -> index += 1
-            }
-        }
-        return false
+        if (!allowNegative && parsed < 0) fail("extractor_evidence_out_of_bounds")
+        return parsed
     }
     private fun fail(reason: String): Nothing = throw SmsExtractorValidationException(reason)
 }
