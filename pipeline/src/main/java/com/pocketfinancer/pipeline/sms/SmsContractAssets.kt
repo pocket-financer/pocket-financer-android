@@ -54,7 +54,7 @@ object SmsContractAssets {
     const val PROFILE_INDIA_PATH = "profiles/india.json"
 
     const val MANIFEST_SHA256 =
-        "4890f6f905f83fd53604bcf0dbbb5935c913777a517ad55e8e3aa0c81915ebd0"
+        "af8bd0b2b937f12b8cb785c9b51d07e7c178193d9a9c7200d8245113620dddf5"
     const val EXPECTED_MANIFEST_ARTIFACT_COUNT = 19
     const val EXPECTED_ANDROID_ARTIFACT_COUNT = 17
 
@@ -73,7 +73,7 @@ object SmsContractAssets {
         "profiles/currency.json" to
             "cb5d991a5ade283f6b2406e4427a2fd1bf5468f67ab6f573f6eb97b4c5919c78",
         "profiles/extractor-validation.json" to
-            "e9677dd72e992539a730a009c260bd7c9893cfba643eb8ce6e7f56c8c404daff",
+            "06583181b1102803ae489efa8cd65529409670607bd532043142b388b45229f9",
         "profiles/india.json" to
             "1cb1a4d7431bb9fe141aa90d45bb3820a115942123668eb4efd6522a73ed0156",
         "profiles/persistence-policy.json" to
@@ -83,7 +83,7 @@ object SmsContractAssets {
         "prompts/sms-extractor.txt" to
             "2903d1b1a31327f7980322d4825820723af6fc1964b6b95f395cc9f258ae4dbc",
         "schemas/processing-config.schema.json" to
-            "d3c5afe1c1228e3d6ad79f3b6643bf0d819ec4c5b0bce5bf74fe9139ad1112bc",
+            "80eaf5d5d76570dfb46c4bc4455c40c7181891adcdb9d386c5c62864a091de1b",
         "schemas/processing-result.schema.json" to
             "0768bcb68dbae58e25d726467b108f6ba1f06267e1efbbc0fe37bff1b5dbf369",
         "schemas/processing-trace.schema.json" to

@@ -42,6 +42,7 @@ data class SmsOperationConfiguration(
     val promptHash: String,
     val grammarHash: String,
     val grammarEnabled: Boolean = false,
+    val strictSpanCoordinates: Boolean = false,
     val validationProfileHash: String,
     val wireTransport: String = "direct_json",
     val rolloutMode: String = "automatic"
@@ -80,7 +81,8 @@ class SmsOperationSnapshotFactory @Inject constructor(
         stableEventId: String? = null,
         parentOperationId: String? = null,
         now: Long = System.currentTimeMillis(),
-        grammarEnabled: Boolean = false
+        grammarEnabled: Boolean = false,
+        strictSpanCoordinates: Boolean = false
     ): SmsOperationSnapshot {
         require(trigger in TRIGGERS)
         require(primaryCurrency in CurrencyProfileRegistry.scales)
@@ -133,6 +135,7 @@ class SmsOperationSnapshotFactory @Inject constructor(
             promptHash = binding.sha256ForPath(SmsContractAssets.PROMPT_PATH),
             grammarHash = binding.sha256ForPath(SmsContractAssets.GRAMMAR_PATH),
             grammarEnabled = grammarEnabled,
+            strictSpanCoordinates = strictSpanCoordinates,
             validationProfileHash =
                 binding.sha256ForPath(SmsContractAssets.EXTRACTOR_VALIDATION_PROFILE_PATH)
         )
@@ -225,6 +228,14 @@ class SmsOperationSnapshotFactory @Inject constructor(
             return@runCatching null
         }
 
+        val hasStrictSpanCoordinates = extractor.has("strict_span_coordinates")
+        val strictSpanCoordinates = if (hasStrictSpanCoordinates) {
+            (extractor.get("strict_span_coordinates") as? Boolean)
+                ?: return@runCatching null
+        } else {
+            true
+        }
+
         val configuration = SmsOperationConfiguration(
             contract = json.getString("contract"),
             releaseId = releaseId,
@@ -257,6 +268,7 @@ class SmsOperationSnapshotFactory @Inject constructor(
             promptHash = extractor.getString("prompt_sha256"),
             grammarHash = extractor.getString("grammar_sha256"),
             grammarEnabled = extractor.getBoolean("grammar_enabled"),
+            strictSpanCoordinates = strictSpanCoordinates,
             validationProfileHash = extractor.getString("validation_profile_sha256"),
             wireTransport = extractor.getString("wire_transport"),
             rolloutMode = persistencePolicy.getString("rollout_mode")
@@ -274,14 +286,26 @@ class SmsOperationSnapshotFactory @Inject constructor(
     }.getOrNull()
 
     internal fun configurationMatches(snapshot: SmsOperationSnapshot): Boolean = runCatching {
-        val expected = payload(snapshot.configuration)
+        val rawExtractor = JSONObject(snapshot.configurationJson).optJSONObject("extractor")
+            ?: return@runCatching false
+        val hasStrictSpanCoordinates = rawExtractor.has("strict_span_coordinates")
+        if (!hasStrictSpanCoordinates && !snapshot.configuration.strictSpanCoordinates) {
+            return@runCatching false
+        }
+        val expected = payload(
+            value = snapshot.configuration,
+            includeStrictSpanCoordinates = hasStrictSpanCoordinates
+        )
         val hash = SmsProcessingStore.sha256(CanonicalAndroidJson.stringify(expected))
         if (hash != snapshot.configurationHash) return@runCatching false
         expected.put("config_hash", hash)
         CanonicalAndroidJson.stringify(expected) == snapshot.configurationJson
     }.getOrDefault(false)
 
-    private fun payload(value: SmsOperationConfiguration): JSONObject = JSONObject()
+    private fun payload(
+        value: SmsOperationConfiguration,
+        includeStrictSpanCoordinates: Boolean = true
+    ): JSONObject = JSONObject()
         .put("contract", value.contract)
         .put("operation_id", value.operationId)
         .put("parent_operation_id", value.parentOperationId ?: JSONObject.NULL)
@@ -342,6 +366,11 @@ class SmsOperationSnapshotFactory @Inject constructor(
                 .put("prompt_sha256", value.promptHash)
                 .put("grammar_sha256", value.grammarHash)
                 .put("grammar_enabled", value.grammarEnabled)
+                .apply {
+                    if (includeStrictSpanCoordinates) {
+                        put("strict_span_coordinates", value.strictSpanCoordinates)
+                    }
+                }
                 .put("validation_profile_sha256", value.validationProfileHash)
                 .put("prompt_version", "pocketfinancer.extractor-prompt/1")
                 .put("validation_profile", "pocketfinancer.extractor-validation-profile/1")

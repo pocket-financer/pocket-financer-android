@@ -112,6 +112,8 @@ data class SettingsUiState(
     val primaryCurrencyError: String? = null,
     val gbnfGrammarEnabled: Boolean = false,
     val gbnfGrammarError: String? = null,
+    val strictSpanCoordinates: Boolean = false,
+    val strictSpanCoordinatesError: String? = null,
     val readSmsPermissionGranted: Boolean = false,
     val receiveSmsPermissionGranted: Boolean = false,
     val notificationPermissionRequired: Boolean = false,
@@ -210,6 +212,7 @@ class SettingsViewModel @Inject constructor(
         _state.value = _state.value.copy(
             processIncomingSms = automaticProcessingPreferences.enabled.value,
             gbnfGrammarEnabled = slmProcessingPreferences.gbnfGrammarEnabled.value,
+            strictSpanCoordinates = slmProcessingPreferences.strictSpanCoordinates.value,
             primaryCurrency = processingConfigurationRepository.confirmedPrimaryCurrency() ?: "INR",
             confirmedPrimaryCurrency = processingConfigurationRepository.confirmedPrimaryCurrency(),
             initialSetupModelPrepared =
@@ -226,6 +229,11 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             slmProcessingPreferences.gbnfGrammarEnabled.collect { enabled ->
                 _state.value = _state.value.copy(gbnfGrammarEnabled = enabled)
+            }
+        }
+        viewModelScope.launch {
+            slmProcessingPreferences.strictSpanCoordinates.collect { enabled ->
+                _state.value = _state.value.copy(strictSpanCoordinates = enabled)
             }
         }
         viewModelScope.launch {
@@ -800,6 +808,19 @@ class SettingsViewModel @Inject constructor(
             _state.value = _state.value.copy(
                 gbnfGrammarError =
                     "Grammar preference was not changed: " +
+                        (error.message ?: "preference storage unavailable")
+            )
+        }
+    }
+
+    fun setStrictSpanCoordinates(enabled: Boolean) {
+        try {
+            slmProcessingPreferences.setStrictSpanCoordinates(enabled)
+            _state.value = _state.value.copy(strictSpanCoordinatesError = null)
+        } catch (error: Exception) {
+            _state.value = _state.value.copy(
+                strictSpanCoordinatesError =
+                    "Strict span coordinate preference was not changed: " +
                         (error.message ?: "preference storage unavailable")
             )
         }

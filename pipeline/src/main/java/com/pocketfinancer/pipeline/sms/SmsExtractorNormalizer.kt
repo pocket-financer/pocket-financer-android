@@ -12,7 +12,9 @@ object SmsExtractorNormalizer {
         if (
             primaryCurrency !in CurrencyProfileRegistry.scales ||
             enabledProfiles.isEmpty() ||
-            enabledProfiles.any { it !in SUPPORTED_PROFILES }
+            enabledProfiles.any { it !in SUPPORTED_PROFILES } ||
+            !Regex("^[A-Z]{3}$").matches(amount.currency) ||
+            amount.currency !in CurrencyProfileRegistry.scales
         ) {
             fail("extractor_currency_invalid")
         }
@@ -74,7 +76,9 @@ object SmsExtractorNormalizer {
         if (
             primaryCurrency !in CurrencyProfileRegistry.scales ||
             enabledProfiles.isEmpty() ||
-            enabledProfiles.any { it !in SUPPORTED_PROFILES }
+            enabledProfiles.any { it !in SUPPORTED_PROFILES } ||
+            !Regex("^[A-Z]{3}$").matches(posted.amount.currency) ||
+            posted.amount.currency !in CurrencyProfileRegistry.scales
         ) {
             fail("extractor_currency_invalid")
         }
@@ -84,9 +88,6 @@ object SmsExtractorNormalizer {
             primaryCurrency,
             enabledProfiles
         )
-        if (!directionGrounded(posted.direction.value, posted.direction.evidence.text)) {
-            fail("extractor_direction_invalid")
-        }
         if (!Regex("^(0|[1-9][0-9]*)(\\.[0-9]+)?$").matches(posted.amount.value)) {
             fail("extractor_amount_invalid")
         }
@@ -99,6 +100,12 @@ object SmsExtractorNormalizer {
             evidenceNumber, posted.amount.currency, "extractor_evidence"
         ) ?: fail("extractor_amount_invalid")
         if (declared.minorUnits != grounded.minorUnits) fail("extractor_amount_value_disagreement")
+        if (
+            posted.direction.value !in setOf("debit", "credit") ||
+            !directionGrounded(posted.direction.value, posted.direction.evidence.text)
+        ) {
+            fail("extractor_direction_invalid")
+        }
         val normalizedAccount = normalizeAccountReference(posted.account.evidence.text)
         if (normalizedAccount.isEmpty() ||
             normalizeAccountReference(posted.account.reference) != normalizedAccount

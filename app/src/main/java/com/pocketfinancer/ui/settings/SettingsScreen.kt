@@ -631,6 +631,31 @@ private fun AdvancedDiagnostics(
     state: SettingsUiState,
     viewModel: SettingsViewModel
 ) {
+    AdvancedDiagnostics(
+        expanded = expanded,
+        onExpandedChange = onExpandedChange
+    ) {
+        SlmProcessingCard(
+            gbnfGrammarEnabled = state.gbnfGrammarEnabled,
+            gbnfGrammarError = state.gbnfGrammarError,
+            onGbnfGrammarChange = viewModel::setGbnfGrammarEnabled,
+            strictSpanCoordinates = state.strictSpanCoordinates,
+            strictSpanCoordinatesError = state.strictSpanCoordinatesError,
+            onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        HardwareCard(state.deviceInfo, state.hardwareError, viewModel)
+        Spacer(modifier = Modifier.height(12.dp))
+        EngineCard(state, viewModel)
+    }
+}
+
+@Composable
+internal fun AdvancedDiagnostics(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    expandedContent: @Composable () -> Unit
+) {
     SectionCard(title = "ADVANCED DIAGNOSTICS") {
         Row(
             modifier = Modifier
@@ -649,7 +674,7 @@ private fun AdvancedDiagnostics(
                     )
                 )
                 Text(
-                    "Hardware, runtime, grammar and parser-test controls",
+                    "Hardware, runtime, grammar, validation and parser-test controls",
                     color = M3_OnSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -658,15 +683,7 @@ private fun AdvancedDiagnostics(
         }
         if (expanded) {
             Spacer(modifier = Modifier.height(12.dp))
-            SlmProcessingCard(
-                enabled = state.gbnfGrammarEnabled,
-                error = state.gbnfGrammarError,
-                onEnabledChange = viewModel::setGbnfGrammarEnabled
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            HardwareCard(state.deviceInfo, state.hardwareError, viewModel)
-            Spacer(modifier = Modifier.height(12.dp))
-            EngineCard(state, viewModel)
+            expandedContent()
         }
     }
 }
@@ -1154,51 +1171,45 @@ private fun ramBadge(tier: DeviceCapabilities.RamTier): Pair<String, Color>? {
 }
 
 @Composable
-private fun SlmProcessingCard(
-    enabled: Boolean,
-    error: String?,
-    onEnabledChange: (Boolean) -> Unit
+internal fun SlmProcessingCard(
+    gbnfGrammarEnabled: Boolean,
+    gbnfGrammarError: String?,
+    onGbnfGrammarChange: (Boolean) -> Unit,
+    strictSpanCoordinates: Boolean,
+    strictSpanCoordinatesError: String?,
+    onStrictSpanCoordinatesChange: (Boolean) -> Unit
 ) {
     SectionCard(title = "SLM SMS PROCESSING") {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .toggleable(
-                    value = enabled,
-                    role = Role.Switch,
-                    onValueChange = onEnabledChange
-                )
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Use GBNF grammar",
-                    color = M3_OnSurface,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "Constrains the SLM to produce valid transaction JSON. " +
-                        "Enabling GBNF slows processing for each SMS, but may improve " +
-                        "extraction accuracy and reliability. Changes apply to the next SMS; " +
-                        "one already being processed keeps its current setting.",
-                    color = M3_OnSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            Spacer(modifier = Modifier.width(16.dp))
-            Switch(
-                checked = enabled,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = M3_Primary
-                )
+        SettingSwitchRow(
+            title = "Use GBNF grammar",
+            description = "Constrains the SLM to produce valid transaction JSON. " +
+                "Enabling GBNF slows processing for each SMS, but may improve " +
+                "extraction accuracy and reliability. Changes apply to the next SMS; " +
+                "one already being processed keeps its current setting.",
+            checked = gbnfGrammarEnabled,
+            enabled = true,
+            onCheckedChange = onGbnfGrammarChange
+        )
+        gbnfGrammarError?.let { message ->
+            Text(
+                text = message,
+                color = M3_Error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp)
             )
         }
-        error?.let { message ->
+        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+        SettingSwitchRow(
+            title = "Strict span coordinate check",
+            description = "Requires model-reported offset indices to match the SMS " +
+                "exactly. When off, extracted evidence text is verified verbatim in " +
+                "the SMS without requiring exact model offset indices. Changes apply " +
+                "to the next SMS; one already being processed keeps its current setting.",
+            checked = strictSpanCoordinates,
+            enabled = true,
+            onCheckedChange = onStrictSpanCoordinatesChange
+        )
+        strictSpanCoordinatesError?.let { message ->
             Text(
                 text = message,
                 color = M3_Error,

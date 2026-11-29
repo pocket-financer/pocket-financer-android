@@ -199,6 +199,47 @@ class DefaultSmsProcessingCoordinatorTest {
         }
 
     @Test
+    fun `relaxed span coordinates recover off-by-one verbatim evidence while strict coordinates retain for review`() =
+        runTest {
+            val body = "$POSTED_BODY."
+            stubSource(body)
+            val offByOneRawJson =
+                """{"decision":"posted","amount":{"value":"245.00","currency":"INR","evidence":{"start_scalar":1,"end_scalar":11,"text":"INR 245.00"}},"direction":{"value":"debit","evidence":{"start_scalar":12,"end_scalar":16,"text":"sent"}},"account":{"reference":"XX4321","evidence":{"start_scalar":34,"end_scalar":40,"text":"XX4321"}},"counterparty":{"value":"DEMO CAFE","evidence":{"start_scalar":44,"end_scalar":53,"text":"DEMO CAFE"}}}"""
+            stubSelectorOutput(offByOneRawJson)
+            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+                accountId = "acct-1",
+                matchedAliasHash = "b".repeat(64),
+                provenance = "confirmed_owned_account_alias_v1"
+            )
+            stubDuplicateCounts(SmsDuplicateMatchCounts(0, 0, 0, 0))
+            coEvery {
+                store.persistEligibleTransaction(CLAIM, any(), any(), any())
+            } returns SmsAutomaticPersistenceReceipt(
+                transactionId = "tx-relaxed-1",
+                revisionId = "rev-1"
+            )
+
+            val coordinator = coordinator()
+            val relaxed = assertIs<SmsProcessingOutcome.Persisted>(
+                coordinator.processUsingLease(
+                    refFor(body),
+                    snapshot(coordinator.modelIdentityForLease(lease), strictSpanCoordinates = false),
+                    lease
+                )
+            )
+            assertEquals(listOf("tx-relaxed-1"), relaxed.transactionIds)
+
+            val strict = assertIs<SmsProcessingOutcome.RetainedForReview>(
+                coordinator.processUsingLease(
+                    refFor(body),
+                    snapshot(coordinator.modelIdentityForLease(lease), strictSpanCoordinates = true),
+                    lease
+                )
+            )
+            assertEquals(listOf("extractor_evidence_mismatch"), strict.reasons)
+        }
+
+    @Test
     fun `5 minute duplicate window match routes posted extraction to review with duplicate_possible`() =
         runTest {
             stubSource(POSTED_BODY)
@@ -515,7 +556,8 @@ class DefaultSmsProcessingCoordinatorTest {
         parentOperationId: String? = null,
         trigger: String = "realtime",
         ineligibilityReason: String? = null,
-        admissionClaim: SmsOperationClaim? = null
+        admissionClaim: SmsOperationClaim? = null,
+        strictSpanCoordinates: Boolean = false
     ) = SmsOperationSnapshot(
         operationId = operationId,
         parentOperationId = parentOperationId,
@@ -547,6 +589,7 @@ class DefaultSmsProcessingCoordinatorTest {
             promptHash = "e".repeat(64),
             grammarHash = "f".repeat(64),
             grammarEnabled = false,
+            strictSpanCoordinates = strictSpanCoordinates,
             validationProfileHash = "0".repeat(64)
         ),
         configurationJson = "{}",

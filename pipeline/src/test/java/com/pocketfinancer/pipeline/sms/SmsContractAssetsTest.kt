@@ -11,10 +11,12 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 
 class SmsContractAssetsTest {
     private fun assetsRoot(): File = listOf(
@@ -168,7 +170,68 @@ class SmsContractAssetsTest {
         assertEquals(created.configuration, decoded.configuration)
         assertEquals(created.configurationHash, decoded.configurationHash)
         assertTrue(decoded.configuration.grammarEnabled)
+        assertFalse(decoded.configuration.strictSpanCoordinates)
         assertEquals("direct_json", decoded.configuration.wireTransport)
+        assertFalse(
+            JSONObject(created.configurationJson)
+                .getJSONObject("extractor")
+                .getBoolean("strict_span_coordinates")
+        )
+
+        val strictCreated = factory.create(
+            source = ref,
+            trigger = "realtime",
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india"),
+            receivedTimestampEpochMs = 1_700_000_000_000L,
+            receivedTimestampProvenance = "platform_received",
+            admissionTimestampEpochMs = 1_700_000_000_000L,
+            modelIdentity = SmsModelIdentity(false, null, null),
+            runtimeVersion = "llama.cpp-jni",
+            deviceCohort = "Pixel 9",
+            now = 1_700_000_000_500L,
+            grammarEnabled = false,
+            strictSpanCoordinates = true
+        )
+        val strictDecoded = factory.decode(
+            storedReady.copy(
+                id = strictCreated.operationId,
+                configurationJson = strictCreated.configurationJson,
+                configurationHash = strictCreated.configurationHash
+            )
+        )
+        assertNotNull(strictDecoded)
+        assertTrue(strictDecoded.configuration.strictSpanCoordinates)
+
+        // Legacy snapshots saved before strict_span_coordinates existed still decode faithfully as strict (true).
+        val legacyPayload = JSONObject(created.configurationJson).apply {
+            remove("config_hash")
+            getJSONObject("extractor").remove("strict_span_coordinates")
+        }
+        val legacyHash = SmsProcessingStore.sha256(CanonicalAndroidJson.stringify(legacyPayload))
+        legacyPayload.put("config_hash", legacyHash)
+        val legacyEntity = storedReady.copy(
+            configurationJson = CanonicalAndroidJson.stringify(legacyPayload),
+            configurationHash = legacyHash
+        )
+        val legacyDecoded = factory.decode(legacyEntity)
+        assertNotNull(legacyDecoded)
+        assertTrue(legacyDecoded.configuration.strictSpanCoordinates)
+
+        val nonBooleanPayload = JSONObject(created.configurationJson).apply {
+            remove("config_hash")
+            getJSONObject("extractor").put("strict_span_coordinates", "true")
+        }
+        val nonBooleanHash = SmsProcessingStore.sha256(CanonicalAndroidJson.stringify(nonBooleanPayload))
+        nonBooleanPayload.put("config_hash", nonBooleanHash)
+        assertNull(
+            factory.decode(
+                storedReady.copy(
+                    configurationJson = CanonicalAndroidJson.stringify(nonBooleanPayload),
+                    configurationHash = nonBooleanHash
+                )
+            )
+        )
 
         assertNull(factory.decode(storedReady.copy(configurationHash = "0".repeat(64))))
     }

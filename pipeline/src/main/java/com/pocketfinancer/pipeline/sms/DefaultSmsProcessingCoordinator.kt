@@ -307,15 +307,22 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         }
         emit(claim, "selector_execution", "completed", emptyList(), observer)
 
+        val strictSpanCoordinates = operation.configuration.strictSpanCoordinates
         val parsed = try {
-            SmsExtractorValidator.validate(raw, evidence.body, profile.rawOutputByteLimit)
+            SmsExtractorValidator.validate(
+                raw,
+                evidence.body,
+                profile.rawOutputByteLimit,
+                strictSpanCoordinates
+            )
         } catch (error: SmsExtractorValidationException) {
             val partial = SmsExtractorValidator.collectGroundedFields(
                 raw,
                 evidence.body,
                 operation.configuration.primaryCurrency,
                 operation.configuration.enabledProfiles,
-                profile.rawOutputByteLimit
+                profile.rawOutputByteLimit,
+                strictSpanCoordinates
             )
             recordAttempt(
                 claim,
@@ -349,7 +356,8 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
                 evidence.body,
                 operation.configuration.primaryCurrency,
                 operation.configuration.enabledProfiles,
-                profile.rawOutputByteLimit
+                profile.rawOutputByteLimit,
+                strictSpanCoordinates
             )
             recordAttempt(
                 claim,
