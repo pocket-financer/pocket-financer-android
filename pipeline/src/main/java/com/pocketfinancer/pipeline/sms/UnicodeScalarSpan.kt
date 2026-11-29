@@ -43,15 +43,37 @@ object UnicodeScalarSpans {
         end: Int,
         exactText: String,
         strictCoordinates: Boolean
+    ): UnicodeScalarSpan? = resolve(
+        source = source,
+        start = start.toLong(),
+        end = end.toLong(),
+        exactText = exactText,
+        strictCoordinates = strictCoordinates
+    )
+
+    fun resolve(
+        source: String,
+        start: Long,
+        end: Long,
+        exactText: String,
+        strictCoordinates: Boolean
     ): UnicodeScalarSpan? {
         if (exactText.isEmpty() || hasMalformedUtf16(source) || hasMalformedUtf16(exactText)) {
             return null
         }
         if (strictCoordinates) {
-            return validate(source, start, end, exactText)
+            if (start !in 0L..Int.MAX_VALUE.toLong() || end !in 1L..Int.MAX_VALUE.toLong()) {
+                return null
+            }
+            return validate(source, start.toInt(), end.toInt(), exactText)
         }
-        if (start >= 0 && end > start && slice(source, start, end) == exactText) {
-            return UnicodeScalarSpan(start, end, exactText)
+        if (
+            start >= 0L &&
+            end > start &&
+            end <= Int.MAX_VALUE.toLong() &&
+            slice(source, start.toInt(), end.toInt()) == exactText
+        ) {
+            return UnicodeScalarSpan(start.toInt(), end.toInt(), exactText)
         }
         val exactScalarCount = exactText.codePointCount(0, exactText.length)
         var bestStart = -1
@@ -65,10 +87,10 @@ object UnicodeScalarSpans {
                 source.regionMatches(index, exactText, 0, exactText.length, ignoreCase = false)
             ) {
                 val occEnd = scalar + exactScalarCount
-                if (start < 0) {
+                if (start < 0L) {
                     return UnicodeScalarSpan(scalar, occEnd, exactText)
                 }
-                val distance = abs(scalar.toLong() - start.toLong())
+                val distance = abs(scalar.toLong() - start)
                 if (distance < bestDistance) {
                     bestDistance = distance
                     bestStart = scalar

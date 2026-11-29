@@ -631,6 +631,31 @@ private fun AdvancedDiagnostics(
     state: SettingsUiState,
     viewModel: SettingsViewModel
 ) {
+    AdvancedDiagnostics(
+        expanded = expanded,
+        onExpandedChange = onExpandedChange
+    ) {
+        SlmProcessingCard(
+            gbnfGrammarEnabled = state.gbnfGrammarEnabled,
+            gbnfGrammarError = state.gbnfGrammarError,
+            onGbnfGrammarChange = viewModel::setGbnfGrammarEnabled,
+            strictSpanCoordinates = state.strictSpanCoordinates,
+            strictSpanCoordinatesError = state.strictSpanCoordinatesError,
+            onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        HardwareCard(state.deviceInfo, state.hardwareError, viewModel)
+        Spacer(modifier = Modifier.height(12.dp))
+        EngineCard(state, viewModel)
+    }
+}
+
+@Composable
+internal fun AdvancedDiagnostics(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    expandedContent: @Composable () -> Unit
+) {
     SectionCard(title = "ADVANCED DIAGNOSTICS") {
         Row(
             modifier = Modifier
@@ -658,18 +683,7 @@ private fun AdvancedDiagnostics(
         }
         if (expanded) {
             Spacer(modifier = Modifier.height(12.dp))
-            SlmProcessingCard(
-                gbnfGrammarEnabled = state.gbnfGrammarEnabled,
-                gbnfGrammarError = state.gbnfGrammarError,
-                onGbnfGrammarChange = viewModel::setGbnfGrammarEnabled,
-                strictSpanCoordinates = state.strictSpanCoordinates,
-                strictSpanCoordinatesError = state.strictSpanCoordinatesError,
-                onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            HardwareCard(state.deviceInfo, state.hardwareError, viewModel)
-            Spacer(modifier = Modifier.height(12.dp))
-            EngineCard(state, viewModel)
+            expandedContent()
         }
     }
 }
@@ -1157,7 +1171,7 @@ private fun ramBadge(tier: DeviceCapabilities.RamTier): Pair<String, Color>? {
 }
 
 @Composable
-private fun SlmProcessingCard(
+internal fun SlmProcessingCard(
     gbnfGrammarEnabled: Boolean,
     gbnfGrammarError: String?,
     onGbnfGrammarChange: (Boolean) -> Unit,

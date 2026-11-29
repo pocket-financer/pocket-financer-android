@@ -385,6 +385,161 @@ class SmsExtractorValidatorTest {
         }
     }
 
+    @Test fun `semantic validation checks currency and money before direction enum and grounding`() {
+        val source = "INR 75.00 account XX1234"
+        val invalidAmountAndDirectionEnum =
+            """{"decision":"posted","amount":{"value":"bad","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"transfer","evidence":{"start_scalar":10,"end_scalar":17,"text":"account"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val invalidAmountError = assertFailsWith<SmsExtractorValidationException> {
+            val posted = assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(invalidAmountAndDirectionEnum, source)
+            )
+            SmsExtractorNormalizer.normalize(posted, "INR", listOf("core-en", "india"))
+        }
+        assertEquals("extractor_amount_invalid", invalidAmountError.reasonCode)
+
+        val disagreeAmountAndDirectionEnum =
+            """{"decision":"posted","amount":{"value":"99.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"transfer","evidence":{"start_scalar":10,"end_scalar":17,"text":"account"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val disagreeError = assertFailsWith<SmsExtractorValidationException> {
+            val posted = assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(disagreeAmountAndDirectionEnum, source)
+            )
+            SmsExtractorNormalizer.normalize(posted, "INR", listOf("core-en", "india"))
+        }
+        assertEquals("extractor_amount_value_disagreement", disagreeError.reasonCode)
+
+        val disagreeAmountAndUngroundedDirection =
+            """{"decision":"posted","amount":{"value":"99.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"account"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val disagreeUngroundedError = assertFailsWith<SmsExtractorValidationException> {
+            val posted = assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(disagreeAmountAndUngroundedDirection, source)
+            )
+            SmsExtractorNormalizer.normalize(posted, "INR", listOf("core-en", "india"))
+        }
+        assertEquals("extractor_amount_value_disagreement", disagreeUngroundedError.reasonCode)
+
+        val ungroundedCurrencyAndBadDirection =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"USD","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"transfer","evidence":{"start_scalar":10,"end_scalar":17,"text":"account"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val currencyError = assertFailsWith<SmsExtractorValidationException> {
+            val posted = assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(ungroundedCurrencyAndBadDirection, source)
+            )
+            SmsExtractorNormalizer.normalize(posted, "INR", listOf("core-en", "india"))
+        }
+        assertEquals("extractor_currency_invalid", currencyError.reasonCode)
+    }
+
+    @Test fun `non-object evidence emits extractor_evidence_invalid across all posted fields`() {
+        val source = "INR 75.00 debited XX1234 at SHOP"
+        val badValues = listOf("null", "123", "\"INR 75.00\"", "true", "[]")
+        for (badEvidence in badValues) {
+            val templates = listOf(
+                """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":$badEvidence},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}""",
+                """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":$badEvidence},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}""",
+                """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":$badEvidence},"counterparty":null}""",
+                """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":{"value":"SHOP","evidence":$badEvidence}}"""
+            )
+            for (raw in templates) {
+                val err = assertFailsWith<SmsExtractorValidationException> {
+                    SmsExtractorValidator.validate(raw, source)
+                }
+                assertEquals("extractor_evidence_invalid", err.reasonCode)
+            }
+        }
+    }
+
+    @Test fun `strict json parses arrays properly, preserves duplicate key checks, and salvages sibling fields`() {
+        val source = "INR 75.00 debited XX1234 at SHOP"
+        assertEquals(
+            "extractor_output_not_object",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate("[]", source)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_amount_invalid",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(
+                    """{"decision":"posted","amount":[],"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}""",
+                    source
+                )
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_duplicate_json_key",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate("""[{"a":1,"a":2}]""", source)
+            }.reasonCode
+        )
+        assertEquals(
+            "extractor_malformed_json",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate("""[1,]""", source)
+            }.reasonCode
+        )
+
+        val partialWithArray =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":[],"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":{"value":"SHOP","evidence":{"start_scalar":28,"end_scalar":32,"text":"SHOP"}}}"""
+        val salvaged = SmsExtractorValidator.collectGroundedFields(
+            partialWithArray,
+            source,
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals(listOf("amount", "account", "counterparty"), salvaged.map { it.field })
+    }
+
+    @Test fun `relaxed mode resolves 64-bit and arbitrary-precision coords while strict rejects them and checks bounds before text type`() {
+        val multiSource = "INR 100.00 debited from XX1234; fee INR 100.00 on XX1234"
+        for ((coord, expectedStart) in listOf(
+            "2147483648" to 36,
+            "999999999999999999999999" to 36,
+            "-999999999999999999999999" to 0
+        )) {
+            val raw =
+                """{"decision":"posted","amount":{"value":"100.00","currency":"INR","evidence":{"start_scalar":$coord,"end_scalar":10,"text":"INR 100.00"}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":24,"end_scalar":30,"text":"XX1234"}},"counterparty":null}"""
+            val relaxed = assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(raw, multiSource, strictSpanCoordinates = false)
+            )
+            assertEquals(UnicodeScalarSpan(expectedStart, expectedStart + 10, "INR 100.00"), relaxed.amount.evidence)
+
+            assertEquals(
+                "extractor_evidence_out_of_bounds",
+                assertFailsWith<SmsExtractorValidationException> {
+                    SmsExtractorValidator.validate(raw, multiSource, strictSpanCoordinates = true)
+                }.reasonCode
+            )
+        }
+
+        val strictOobWithNullText =
+            """{"decision":"posted","amount":{"value":"100.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":999,"text":null}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":24,"end_scalar":30,"text":"XX1234"}},"counterparty":null}"""
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(strictOobWithNullText, multiSource, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+    }
+
+    @Test fun `partial amount retains grounded_only evidence when currency is empty or non-string`() {
+        val source = "INR 75.00 debited XX1234"
+        for (badCurrency in listOf("\"\"", "null", "123")) {
+            val raw =
+                """{"decision":"posted","amount":{"value":"75.00","currency":$badCurrency,"evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+            val fields = SmsExtractorValidator.collectGroundedFields(
+                raw,
+                source,
+                primaryCurrency = "INR",
+                enabledProfiles = listOf("core-en", "india")
+            )
+            assertEquals(listOf("amount", "direction", "account"), fields.map { it.field })
+            val amount = fields[0]
+            assertEquals(UnicodeScalarSpan(0, 9, "INR 75.00"), amount.sourceSpan)
+            assertEquals("grounded_only", amount.validationState)
+            assertEquals("extractor_validation", amount.originatingStage)
+            assertNull(amount.normalizedValueJson)
+        }
+    }
+
     private companion object {
         const val SANITIZED_VECTORS_JSON = """
         {
