@@ -234,9 +234,28 @@ object SmsExtractorValidator {
                 "extractor_amount_invalid"
             )
         }
+        val amountValue = nonEmptyString(amount, "value", "extractor_amount_invalid")
+        val amountEvidence = span(
+            obj(amount, "evidence", "extractor_amount_invalid"),
+            source,
+            strictSpanCoordinates
+        )
+        val currency = nonEmptyString(amount, "currency", "extractor_currency_invalid")
+
         val direction = obj(root, "direction", "extractor_direction_invalid").also {
             exactKeys(it, setOf("value", "evidence"), "extractor_direction_invalid")
         }
+        val directionValue = nonEmptyString(
+            direction,
+            "value",
+            "extractor_direction_invalid"
+        )
+        val directionEvidence = span(
+            obj(direction, "evidence", "extractor_direction_invalid"),
+            source,
+            strictSpanCoordinates
+        )
+
         val account = obj(root, "account", "extractor_account_reference_invalid").also {
             exactKeys(
                 it,
@@ -244,61 +263,45 @@ object SmsExtractorValidator {
                 "extractor_account_reference_invalid"
             )
         }
+        val accountReference = nonEmptyString(
+            account,
+            "reference",
+            "extractor_account_reference_invalid"
+        )
+        val accountEvidence = span(
+            obj(account, "evidence", "extractor_account_reference_invalid"),
+            source,
+            strictSpanCoordinates
+        )
+
         val counterpartyValue = root.values.getValue("counterparty")
-        val counterparty = if (counterpartyValue == JsonValue.Null) null else (counterpartyValue as? JsonValue.Obj)?.let {
-            exactKeys(it, setOf("value", "evidence"), "extractor_counterparty_invalid")
-            ExtractedCounterparty(
-                nonEmptyString(it, "value", "extractor_counterparty_invalid"),
-                span(
-                    obj(it, "evidence", "extractor_counterparty_invalid"),
-                    source,
-                    strictSpanCoordinates
+        val counterparty = if (counterpartyValue == JsonValue.Null) {
+            null
+        } else {
+            (counterpartyValue as? JsonValue.Obj)?.let {
+                exactKeys(it, setOf("value", "evidence"), "extractor_counterparty_invalid")
+                ExtractedCounterparty(
+                    nonEmptyString(it, "value", "extractor_counterparty_invalid"),
+                    span(
+                        obj(it, "evidence", "extractor_counterparty_invalid"),
+                        source,
+                        strictSpanCoordinates
+                    )
                 )
-            )
-        } ?: fail("extractor_counterparty_invalid")
-        val currency = nonEmptyString(amount, "currency", "extractor_currency_invalid")
+            } ?: fail("extractor_counterparty_invalid")
+        }
+
         if (
             !Regex("^[A-Z]{3}$").matches(currency) ||
             currency !in CurrencyProfileRegistry.scales
         ) {
             fail("extractor_currency_invalid")
         }
-        val directionValue = nonEmptyString(
-            direction,
-            "value",
-            "extractor_direction_invalid"
-        )
         if (directionValue !in setOf("debit", "credit")) fail("extractor_direction_invalid")
         return SmsExtractorResult.Posted(
-            ExtractedAmount(
-                nonEmptyString(amount, "value", "extractor_amount_invalid"),
-                currency,
-                span(
-                    obj(amount, "evidence", "extractor_amount_invalid"),
-                    source,
-                    strictSpanCoordinates
-                )
-            ),
-            ExtractedDirection(
-                directionValue,
-                span(
-                    obj(direction, "evidence", "extractor_direction_invalid"),
-                    source,
-                    strictSpanCoordinates
-                )
-            ),
-            ExtractedAccount(
-                nonEmptyString(
-                    account,
-                    "reference",
-                    "extractor_account_reference_invalid"
-                ),
-                span(
-                    obj(account, "evidence", "extractor_account_reference_invalid"),
-                    source,
-                    strictSpanCoordinates
-                )
-            ),
+            ExtractedAmount(amountValue, currency, amountEvidence),
+            ExtractedDirection(directionValue, directionEvidence),
+            ExtractedAccount(accountReference, accountEvidence),
             counterparty
         )
     }

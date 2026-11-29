@@ -16,6 +16,11 @@ Supporting guides:
 - [docs/releasing.md](docs/releasing.md) — CI/CD controls, Release Please,
   signing, post-release verification, hotfixes, and recovery.
 
+## Codebase Ownership
+
+For tasks assigned by the user, the coding agent is the owner of this codebase
+with complete authority over its code and design.
+
 ## Module Responsibilities
 
 ```text

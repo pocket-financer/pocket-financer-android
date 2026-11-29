@@ -201,7 +201,8 @@ class DefaultSmsProcessingCoordinatorTest {
     @Test
     fun `relaxed span coordinates recover off-by-one verbatim evidence while strict coordinates retain for review`() =
         runTest {
-            stubSource(POSTED_BODY)
+            val body = "$POSTED_BODY."
+            stubSource(body)
             val offByOneRawJson =
                 """{"decision":"posted","amount":{"value":"245.00","currency":"INR","evidence":{"start_scalar":1,"end_scalar":11,"text":"INR 245.00"}},"direction":{"value":"debit","evidence":{"start_scalar":12,"end_scalar":16,"text":"sent"}},"account":{"reference":"XX4321","evidence":{"start_scalar":34,"end_scalar":40,"text":"XX4321"}},"counterparty":{"value":"DEMO CAFE","evidence":{"start_scalar":44,"end_scalar":53,"text":"DEMO CAFE"}}}"""
             stubSelectorOutput(offByOneRawJson)
@@ -221,7 +222,7 @@ class DefaultSmsProcessingCoordinatorTest {
             val coordinator = coordinator()
             val relaxed = assertIs<SmsProcessingOutcome.Persisted>(
                 coordinator.processUsingLease(
-                    refFor(POSTED_BODY),
+                    refFor(body),
                     snapshot(coordinator.modelIdentityForLease(lease), strictSpanCoordinates = false),
                     lease
                 )
@@ -230,7 +231,7 @@ class DefaultSmsProcessingCoordinatorTest {
 
             val strict = assertIs<SmsProcessingOutcome.RetainedForReview>(
                 coordinator.processUsingLease(
-                    refFor(POSTED_BODY),
+                    refFor(body),
                     snapshot(coordinator.modelIdentityForLease(lease), strictSpanCoordinates = true),
                     lease
                 )

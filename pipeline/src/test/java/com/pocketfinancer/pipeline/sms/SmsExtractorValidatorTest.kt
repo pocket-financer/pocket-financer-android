@@ -111,7 +111,7 @@ class SmsExtractorValidatorTest {
     }
 
     @Test fun `strict mode rejects off-by-one, out-of-bounds, and negative offsets while relaxed mode resolves verbatim text`() {
-        val source = "INR 75.00 debited XX1234"
+        val source = "INR 75.00 debited XX1234."
         val offByOneRaw =
             """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":1,"end_scalar":10,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":19,"end_scalar":25,"text":"XX1234"}},"counterparty":null}"""
         val outOfBoundsRaw =
@@ -146,6 +146,35 @@ class SmsExtractorValidatorTest {
             assertEquals(UnicodeScalarSpan(10, 17, "debited"), posted.direction.evidence)
             assertEquals(UnicodeScalarSpan(18, 24, "XX1234"), posted.account.evidence)
         }
+    }
+
+    @Test fun `posted validation precedence matches intelligence amount before direction, account, counterparty, and semantics`() {
+        val source = "INR 75.00 debited XX1234 at SHOP"
+        val amountMismatchAndCounterpartyOutOfBounds =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"INR","evidence":{"start_scalar":1,"end_scalar":10,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":{"value":"SHOP","evidence":{"start_scalar":29,"end_scalar":33,"text":"SHOP"}}}"""
+        assertEquals(
+            "extractor_evidence_mismatch",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(
+                    amountMismatchAndCounterpartyOutOfBounds,
+                    source,
+                    strictSpanCoordinates = true
+                )
+            }.reasonCode
+        )
+
+        val counterpartyOutOfBoundsAndInvalidCurrency =
+            """{"decision":"posted","amount":{"value":"75.00","currency":"ZZZ","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 75.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":{"value":"SHOP","evidence":{"start_scalar":29,"end_scalar":33,"text":"SHOP"}}}"""
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(
+                    counterpartyOutOfBoundsAndInvalidCurrency,
+                    source,
+                    strictSpanCoordinates = true
+                )
+            }.reasonCode
+        )
     }
 
     @Test fun `relaxed mode resolves nearest occurrence, tie-breaks to smaller offset, and handles emoji scalar offsets`() {
