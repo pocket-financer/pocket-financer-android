@@ -32,6 +32,10 @@ updates:
       - dependency-name: 'androidx.lifecycle:*'
         versions:
           - '[2.11.0,)'
+      # Navigation 2.10 pulls in Lifecycle 2.11 and requires compileSdk 37 / AGP 9.1.
+      - dependency-name: 'androidx.navigation:*'
+        versions:
+          - '[2.10.0,)'
       - dependency-name: 'androidx.core:*'
         versions:
           - '[1.19.0,)'
