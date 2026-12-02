@@ -65,6 +65,17 @@ jobs:
           validate-wrappers: true
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
+      # Robolectric downloads its android-all runtime jars from Maven Central
+      # into ~/.m2 at test time, outside the Gradle cache. Uncached, every run
+      # re-downloads them and intermittently fails with HTTP 429 rate limits.
+      - name: Cache Robolectric Android runtime jars
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
