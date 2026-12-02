@@ -48,6 +48,7 @@ import io.mockk.unmockkStatic
 import io.mockk.verify
 import io.mockk.verifyOrder
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -907,7 +908,8 @@ class SettingsViewModelTest {
             manualOperationReservation = manualOperationReservation,
             onboardingSyncManager = onboardingSyncManager,
             onboardingState = onboardingState,
-            pipelineService = pipelineService
+            pipelineService = pipelineService,
+            ioDispatcher = dispatcher
         )
     }
 
@@ -940,7 +942,10 @@ class SettingsViewModelTest {
         val onboardingSyncManager: OnboardingSyncManager,
         val onboardingState:
             MutableStateFlow<OnboardingSyncManager.OnboardingSyncState>,
-        val pipelineService: PipelineService
+        val pipelineService: PipelineService,
+        // Runs the view model's blocking IO on the test scheduler so no real
+        // IO-thread continuation can resume onto Main after resetMain().
+        val ioDispatcher: CoroutineDispatcher
     ) {
         val homeSync: HomeSyncManager
             get() = homeSyncManager
@@ -973,7 +978,8 @@ class SettingsViewModelTest {
                 permissionHealthReader = permissionHealthReader,
                 processingConfigurationRepository = processingConfiguration,
                 smsWorkScheduler = smsWorkScheduler,
-                pipelineService = pipelineService
+                pipelineService = pipelineService,
+                ioDispatcher = ioDispatcher
             )
         }
     }

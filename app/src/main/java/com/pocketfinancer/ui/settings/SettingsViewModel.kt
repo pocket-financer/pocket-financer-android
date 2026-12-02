@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.core.app.NotificationManagerCompat
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
+import com.pocketfinancer.di.IoDispatcher
 import com.pocketfinancer.hardware.DeviceCapabilities
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.hardware.explainTierSelection
@@ -56,7 +57,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -194,7 +195,8 @@ class SettingsViewModel @Inject constructor(
     private val permissionHealthReader: SettingsPermissionHealthReader,
     private val processingConfigurationRepository: ProcessingConfigurationRepository,
     private val smsWorkScheduler: SmsWorkScheduler,
-    private val pipelineService: PipelineService
+    private val pipelineService: PipelineService,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
@@ -323,7 +325,7 @@ class SettingsViewModel @Inject constructor(
     private suspend fun refreshActiveSlmFromStorage() {
         val device = _state.value.deviceInfo ?: return
         val activeSlm = try {
-            withContext(Dispatchers.IO) {
+            withContext(ioDispatcher) {
                 resolveActiveSlmTier(context, modelStorage.modelDirectory, device)
             }
         } catch (cancelled: CancellationException) {
@@ -983,7 +985,7 @@ class SettingsViewModel @Inject constructor(
                 // Close the WorkManager admission race a second time while the
                 // native and app-flow gates are both held.
                 smsWorkController.cancelPending()
-                withContext(Dispatchers.IO) {
+                withContext(ioDispatcher) {
                     val retainedModelPrepared = SlmTier.ALL_TIERS.any { tier ->
                         isPublishedModelArtifact(
                             modelStorage.modelFile(tier.modelFile)
