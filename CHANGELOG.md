@@ -2,6 +2,19 @@
 
 All notable changes to Pocket Financer are recorded here by Release Please.
 
+## [1.3.0](https://github.com/pocket-financer/pocket-financer-android/compare/v1.2.0...v1.3.0) (2026-12-02)
+
+
+### Features
+
+* add optional strict span-coordinate verification ([#56](https://github.com/pocket-financer/pocket-financer-android/issues/56)) ([62b6e6a](https://github.com/pocket-financer/pocket-financer-android/commit/62b6e6abeabe5068e2acdf3a6979e355bba9a0ff))
+* consolidate SMS processing pipeline ([#53](https://github.com/pocket-financer/pocket-financer-android/issues/53)) ([59a8efb](https://github.com/pocket-financer/pocket-financer-android/commit/59a8efb7619c6ac3f88f192db1bb86d0e1baf62f))
+
+
+### Bug Fixes
+
+* **ci:** inject SettingsViewModel IO dispatcher and cache Robolectric jars ([#58](https://github.com/pocket-financer/pocket-financer-android/issues/58)) ([a03cc26](https://github.com/pocket-financer/pocket-financer-android/commit/a03cc263fb91661010b0152207618bea1a5a6653))
+
 ## [1.2.0](https://github.com/ManishAradwad/pocket-financer-android/compare/v1.1.0...v1.2.0) (2026-08-14)
 
 
