@@ -3,6 +3,9 @@ package com.pocketfinancer.data.repository
 import android.content.Context
 import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -11,8 +14,12 @@ class ProcessingConfigurationRepository @Inject constructor(
     @ApplicationContext context: Context
 ) {
     private val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private val _confirmedPrimaryCurrencyFlow = MutableStateFlow(readConfirmedPrimaryCurrency())
+    val confirmedPrimaryCurrencyFlow: StateFlow<String?> = _confirmedPrimaryCurrencyFlow.asStateFlow()
 
-    fun confirmedPrimaryCurrency(): String? {
+    fun confirmedPrimaryCurrency(): String? = readConfirmedPrimaryCurrency()
+
+    private fun readConfirmedPrimaryCurrency(): String? {
         if (!preferences.getBoolean(KEY_CONFIRMED, false)) return null
         return preferences.getString(KEY_CURRENCY, null)?.uppercase()?.takeIf(SUPPORTED::contains)
     }
@@ -24,10 +31,12 @@ class ProcessingConfigurationRepository @Inject constructor(
             putString(KEY_CURRENCY, normalized)
             putBoolean(KEY_CONFIRMED, true)
         }
+        _confirmedPrimaryCurrencyFlow.value = normalized
     }
 
     fun clear() {
         preferences.edit(commit = true) { clear() }
+        _confirmedPrimaryCurrencyFlow.value = null
     }
 
     fun enabledProfiles(currency: String): List<String> =

@@ -44,12 +44,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.AutomaticSmsFilterResult
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingOwner
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingStage
 import com.pocketfinancer.setup.SetupImportStatus
+import com.pocketfinancer.ui.common.CurrencyFormatter
 import com.pocketfinancer.ui.theme.*
 import com.pocketfinancer.ui.onboarding.HistoricalSmsProcessingActivity
 import com.pocketfinancer.ui.smsprocessing.SmsPipelineActivityCard
@@ -363,7 +365,7 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "₹",
+                            text = CurrencyFormatter.symbolFor(state.primaryCurrency),
                             color = M3_OnPrimary,
                             style = AppTypography.sectionHeadingBold
                         )
@@ -392,6 +394,18 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (!state.primaryCurrencyConfirmed) {
+                    item(key = "primary-currency-upgrade-banner") {
+                        PrimaryCurrencyConfirmationBanner(
+                            selectedCurrency = state.selectedUpgradeCurrency,
+                            pendingAlertCount = state.pendingAlertCount,
+                            errorMessage = state.primaryCurrencyError,
+                            onSelectCurrency = viewModel::selectUpgradePrimaryCurrency,
+                            onConfirm = viewModel::confirmUpgradePrimaryCurrency
+                        )
+                    }
+                }
+
                 item {
                     SetupImportCard(
                         state = state.setupImportState,
@@ -407,6 +421,7 @@ fun HomeScreen(
                         setupActionsEnabled =
                             !state.manualSmsOperationRunning &&
                                 !state.manualOperationStartPending,
+                        openReviewCount = state.openReviewCount,
                         onAction = onSetupAction,
                         onHowThisWorks = { showHowThisWorks = true }
                     )
@@ -497,21 +512,24 @@ fun HomeScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Text(
+                                text = CurrencyFormatter.formatAmount(
+                                    amount = pData.amount,
+                                    currencyCode = pData.currencyCode,
+                                    fallbackCurrency = state.primaryCurrency,
+                                    showDecimals = true
+                                ),
+                                color = M3_OnSurface,
+                                style = AppTypography.amountHero
+                            )
+                            if (pData.secondaryCurrencies.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "₹",
-                                    color = M3_OnSurfaceVariant.copy(alpha = 0.6f),
-                                    style = AppTypography.amountMedium.copy(
-                                        fontWeight = FontWeight.Light
-                                    )
-                                )
-                                Text(
-                                    text = String.format("%,.2f", pData.amount),
-                                    color = M3_OnSurface,
-                                    style = AppTypography.amountHero
+                                    text = "Other currencies: " + pData.secondaryCurrencies.joinToString(" · ") {
+                                        "${CurrencyFormatter.formatAmount(it.amount, it.currencyCode)} (${it.txnCount})"
+                                    },
+                                    color = M3_OnSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
                                 )
                             }
                             Spacer(modifier = Modifier.height(12.dp))
@@ -684,7 +702,12 @@ fun HomeScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "₹${String.format("%,.0f", periodInfo.amount)}",
+                                    text = CurrencyFormatter.formatAmount(
+                                        amount = periodInfo.amount,
+                                        currencyCode = periodInfo.currencyCode,
+                                        fallbackCurrency = state.primaryCurrency,
+                                        showDecimals = false
+                                    ),
                                     color = valText,
                                     style = MaterialTheme.typography.labelSmall
                                 )
@@ -836,7 +859,10 @@ fun HomeScreen(
                                             modifier = Modifier.padding(start = 8.dp)
                                         ) {
                                             Text(
-                                                text = (if (tx.type == TransactionType.CREDIT) "+" else "−") + "₹${String.format("%,.2f", tx.amount)}",
+                                                text = CurrencyFormatter.formatTransactionAmount(
+                                                    transaction = tx,
+                                                    fallbackCurrency = state.primaryCurrency
+                                                ),
                                                 color = if (tx.type == TransactionType.CREDIT) M3_Pos else M3_OnSurface,
                                                 style = AppTypography.amountCompact
                                             )
@@ -1376,6 +1402,87 @@ internal suspend fun <T : Any> collectSensitiveStateWhileStarted(
 }
 
 @Composable
+internal fun PrimaryCurrencyConfirmationBanner(
+    selectedCurrency: String,
+    pendingAlertCount: Int,
+    errorMessage: String? = null,
+    onSelectCurrency: (String) -> Unit,
+    onConfirm: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = M3_SecondaryContainer.copy(alpha = 0.65f)),
+        border = BorderStroke(1.dp, M3_Primary.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "PRIMARY CURRENCY CONFIRMATION",
+                color = M3_OnSecondaryContainer,
+                style = AppTypography.eyebrow
+            )
+            Text(
+                text = "Confirm your primary currency",
+                color = M3_OnSurface,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = if (pendingAlertCount > 0) {
+                    "$pendingAlertCount saved alert${if (pendingAlertCount == 1) "" else "s"} waiting. Confirm your main account currency to resume on-device alert processing."
+                } else {
+                    "Existing transactions stay safe. Confirm your main account currency so new alerts can process automatically."
+                },
+                color = M3_OnSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Box {
+                OutlinedButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Primary currency: $selectedCurrency")
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false }
+                ) {
+                    ProcessingConfigurationRepository.SUPPORTED.sorted().forEach { code ->
+                        DropdownMenuItem(
+                            text = { Text(code) },
+                            onClick = {
+                                expanded = false
+                                onSelectCurrency(code)
+                            }
+                        )
+                    }
+                }
+            }
+            errorMessage?.let { message ->
+                Text(
+                    text = message,
+                    color = M3_Error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Confirm $selectedCurrency")
+            }
+        }
+    }
+}
+
+@Composable
 private fun SetupImportCard(
     state: com.pocketfinancer.setup.SetupImportState,
     isCancelling: Boolean,
@@ -1384,6 +1491,7 @@ private fun SetupImportCard(
     modelUpgradeRunning: Boolean,
     automaticProcessingEnabled: Boolean,
     setupActionsEnabled: Boolean,
+    openReviewCount: Int,
     downloadState: ModelDownloader.DownloadState,
     onAction: (SetupCardAction) -> Unit,
     onHowThisWorks: () -> Unit
@@ -1394,7 +1502,8 @@ private fun SetupImportCard(
         isCancelling = isCancelling,
         isFinishing = isFinishing,
         isPreparingModel = isPreparingModel,
-        modelUpgradeRunning = modelUpgradeRunning
+        modelUpgradeRunning = modelUpgradeRunning,
+        openReviewCount = openReviewCount
     )
     Card(
         modifier = Modifier
@@ -1723,6 +1832,7 @@ private fun SmsQueueContent(
                         isCurrent -> "ACTIVE"
                         item.status == "synced" -> "SAVED"
                         item.status == "already_saved" -> "IN LEDGER"
+                        item.status == "retained_review" -> "FOR REVIEW"
                         item.status == "filtered_out" -> "SKIPPED"
                         item.status == "error" -> "NEEDS ATTENTION"
                         else -> "PENDING"
@@ -1731,6 +1841,7 @@ private fun SmsQueueContent(
                         isCurrent -> M3_Primary
                         item.status == "synced" ||
                             item.status == "already_saved" -> M3_Pos
+                        item.status == "retained_review" -> M3_Primary
                         item.status == "error" -> M3_Error
                         else -> M3_OnSurfaceVariant
                     }

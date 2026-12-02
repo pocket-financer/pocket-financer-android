@@ -43,8 +43,11 @@ import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
 import com.pocketfinancer.data.model.Account
 import com.pocketfinancer.data.repository.CurrencyScaleRegistry
+import com.pocketfinancer.ui.common.CurrencyFormatter
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.collectSensitiveManualState
+import com.pocketfinancer.ui.review.formatInboxItemAmount
+import com.pocketfinancer.ui.review.reviewReasonSummary
 import com.pocketfinancer.ui.smsprocessing.SmsPipelineActivityCard
 import com.pocketfinancer.ui.smsprocessing.SmsPipelinePhase
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
@@ -98,7 +101,6 @@ fun TransactionsScreen(
             focusRequester.requestFocus()
         }
     }
-    LaunchedEffect(Unit) { viewModel.refreshNativeWork() }
 
     Box(
         modifier = Modifier
@@ -374,10 +376,20 @@ fun TransactionsScreen(
             }
 
             // ── Month Summary Metric Row ──
-            val debitsSum = state.transactions
+            val debitsByCurrency = state.transactions
                 .filter { it.type == TransactionType.DEBIT }
-                .sumOf { it.amount }
-            
+                .groupBy { CurrencyFormatter.normalizeCode(it.currencyCode, state.primaryCurrency) }
+                .mapValues { (_, list) -> list.sumOf { it.amount } }
+            val outboundSummary = if (debitsByCurrency.isEmpty()) {
+                "OUT  ${CurrencyFormatter.formatAmount(0.0, state.primaryCurrency)}"
+            } else {
+                "OUT  " + debitsByCurrency.entries
+                    .sortedWith(compareByDescending<Map.Entry<String, Double>> { it.key == state.primaryCurrency }.thenBy { it.key })
+                    .joinToString(" · ") { (code, sum) ->
+                        CurrencyFormatter.formatAmount(sum, code, state.primaryCurrency)
+                    }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -393,7 +405,7 @@ fun TransactionsScreen(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    text = "OUT  ₹${String.format("%,.2f", debitsSum)}",
+                    text = outboundSummary,
                     color = M3_OnSurface,
                     style = AppTypography.amountCompact
                 )
@@ -462,7 +474,7 @@ fun TransactionsScreen(
                             }
                         }
                     }
-                    if (state.reviewCases.isNotEmpty()) {
+                    if (state.reviewInboxItems.isNotEmpty()) {
                         item(key = "native-review-header") {
                             Text(
                                 "Needs Review",
@@ -471,10 +483,16 @@ fun TransactionsScreen(
                             )
                         }
                         items(
-                            count = state.reviewCases.size,
-                            key = { index -> state.reviewCases[index].id }
+                            count = state.reviewInboxItems.size,
+                            key = { index -> state.reviewInboxItems[index].reviewCase.id }
                         ) { index ->
-                            val review = state.reviewCases[index]
+                            val item = state.reviewInboxItems[index]
+                            val review = item.reviewCase
+                            val title = item.counterparty?.takeIf { it.isNotBlank() }
+                                ?: item.sender.takeIf { it.isNotBlank() }
+                                ?: "Saved alert"
+                            val amountLabel = formatInboxItemAmount(item, state.primaryCurrency)
+                            val reason = reviewReasonSummary(review.reasonCodesJson)
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -482,13 +500,34 @@ fun TransactionsScreen(
                                     .clickable { onOpenReview(review.id) },
                                 colors = CardDefaults.cardColors(containerColor = M3_SecondaryContainer)
                             ) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text("Review extracted transaction", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        "Tap to verify source evidence · revision ${review.revision}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = M3_OnSecondaryContainer
-                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = title,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$reason · ${item.sender.ifBlank { "Saved alert" }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = M3_OnSecondaryContainer,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (amountLabel != null) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = amountLabel,
+                                            style = AppTypography.amountCompact,
+                                            color = M3_OnSecondaryContainer
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -530,15 +569,20 @@ fun TransactionsScreen(
                         }
                     } else {
                         groupedTransactions.forEach { (dateKey, txList) ->
-                        // Header showing date and total debit/credit for the day
-                        val dayDebits = txList.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-                        val dayCredits = txList.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+                        val dayDebitsByCurrency = txList
+                            .filter { it.type == TransactionType.DEBIT }
+                            .groupBy { CurrencyFormatter.normalizeCode(it.currencyCode, state.primaryCurrency) }
+                            .mapValues { (_, list) -> list.sumOf { it.amount } }
+                        val dayCreditsByCurrency = txList
+                            .filter { it.type == TransactionType.CREDIT }
+                            .groupBy { CurrencyFormatter.normalizeCode(it.currencyCode, state.primaryCurrency) }
+                            .mapValues { (_, list) -> list.sumOf { it.amount } }
 
                         item {
                             DayHeaderRow(
                                 dateText = formatDayHeader(txList.first().date),
-                                debitTotal = dayDebits,
-                                creditTotal = dayCredits
+                                debitsByCurrency = dayDebitsByCurrency,
+                                creditsByCurrency = dayCreditsByCurrency
                             )
                         }
 
@@ -563,6 +607,7 @@ fun TransactionsScreen(
                                         }
                                         TransactionItem(
                                             transaction = transaction,
+                                            primaryCurrency = state.primaryCurrency,
                                             shape = itemShape,
                                             showDivider = index < txList.size - 1,
                                             onClick = { viewModel.selectTransaction(transaction) }
@@ -687,7 +732,10 @@ fun TransactionsScreen(
                             }
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = (if (tx.type == TransactionType.CREDIT) "+" else "−") + "₹${String.format("%,.2f", tx.amount)}",
+                                text = CurrencyFormatter.formatTransactionAmount(
+                                    transaction = tx,
+                                    fallbackCurrency = state.primaryCurrency
+                                ),
                                 color = if (tx.type == TransactionType.CREDIT) M3_Pos else M3_OnSurface,
                                 style = AppTypography.amountHero
                             )
@@ -1380,8 +1428,8 @@ internal fun shouldShowTransactionsEmptyState(
 @Composable
 fun DayHeaderRow(
     dateText: String,
-    debitTotal: Double,
-    creditTotal: Double
+    debitsByCurrency: Map<String, Double>,
+    creditsByCurrency: Map<String, Double>
 ) {
     Row(
         modifier = Modifier
@@ -1399,9 +1447,21 @@ fun DayHeaderRow(
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (debitTotal > 0.0) {
+            val debitsText = debitsByCurrency.entries
+                .filter { it.value > 0.0 }
+                .sortedBy { it.key }
+                .joinToString(" · ") { (code, total) ->
+                    CurrencyFormatter.formatAmount(total, code, showDecimals = false)
+                }
+            val creditsText = creditsByCurrency.entries
+                .filter { it.value > 0.0 }
+                .sortedBy { it.key }
+                .joinToString(" · ") { (code, total) ->
+                    CurrencyFormatter.formatAmount(total, code, showDecimals = false)
+                }
+            if (debitsText.isNotEmpty()) {
                 Text(
-                    text = "↓ ₹${String.format("%,.0f", debitTotal)}",
+                    text = "↓ $debitsText",
                     color = M3_OnErrorContainer,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier
@@ -1409,9 +1469,9 @@ fun DayHeaderRow(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
-            if (creditTotal > 0.0) {
+            if (creditsText.isNotEmpty()) {
                 Text(
-                    text = "↑ ₹${String.format("%,.0f", creditTotal)}",
+                    text = "↑ $creditsText",
                     color = M3_OnPosContainer,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier
@@ -1426,6 +1486,7 @@ fun DayHeaderRow(
 @Composable
 fun TransactionItem(
     transaction: Transaction,
+    primaryCurrency: String = "INR",
     shape: androidx.compose.ui.graphics.Shape,
     showDivider: Boolean,
     onClick: () -> Unit
@@ -1519,7 +1580,10 @@ fun TransactionItem(
                 modifier = Modifier.padding(start = 8.dp)
             ) {
                 Text(
-                    text = (if (transaction.type == TransactionType.CREDIT) "+" else "−") + "₹${String.format("%,.2f", transaction.amount)}",
+                    text = CurrencyFormatter.formatTransactionAmount(
+                        transaction = transaction,
+                        fallbackCurrency = primaryCurrency
+                    ),
                     color = if (transaction.type == TransactionType.CREDIT) M3_Pos else M3_OnSurface,
                     style = AppTypography.amountCompact
                 )

@@ -63,13 +63,13 @@ class DeviceCapabilities @Inject constructor(
         }
     }
 
-    /** RAM capability tiers for the 1.7B Q8_0 model. */
+    /** RAM capability tiers based on [RAM_BLOCK_GB] and [RAM_WARN_GB]. */
     enum class RamTier {
-        /** < 3.5GB — cannot run the model. App is blocked. */
+        /** < 2.5GB — cannot run any on-device model. App is blocked. */
         BLOCKED,
-        /** 3.5 – 4.0GB — can run but device will struggle. Show warning banner. */
+        /** 2.5 – 3.5GB — can run lightweight fallback, but headroom is tight. Show warning banner. */
         WARNING,
-        /** > 4.0GB — sufficient headroom for model + OS + UI. */
+        /** >= 3.5GB — sufficient headroom for model + OS + UI. */
         OK
     }
 
@@ -252,12 +252,9 @@ class DeviceCapabilities @Inject constructor(
     /**
      * Determine the RAM capability tier for the device.
      *
-     * - BLOCKED (< 3.5GB): the 1.7B Q8_0 model cannot fit in RAM alongside
-     *   the OS. App should show an interstitial and refuse to proceed.
-     * - WARNING (3.5 – 4.0GB): the model fits but headroom is tight. The
-     *   device may kill background apps during inference. Show a caution
-     *   banner but allow the user to continue.
-     * - OK (> 4.0GB): enough RAM for model + OS + UI.
+     * - BLOCKED (< 2.5GB): cannot fit any on-device model alongside the OS.
+     * - WARNING (2.5 – 3.5GB): lightweight fallback fits, but headroom is tight.
+     * - OK (>= 3.5GB): enough RAM for model + OS + UI.
      */
     fun ramTierFor(ramGb: Float): RamTier {
         return when {

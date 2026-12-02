@@ -18,6 +18,7 @@ import kotlin.test.assertFails
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -159,152 +160,198 @@ class SmsReviewRepositoryTest {
         assertEquals(0, database.transactionDao().count())
         assertEquals(0, database.accountDao().getAllOnce().size)
         assertTrue(repository.openCases().isEmpty())
-    }
 
-    // ── Legacy stored review-case backward compatibility ─────────────
-
-    @Test
-    fun `legacy stored native-integration-v5 partial review remains readable and confirmable`() =
-        runBlocking {
-            insertAutomaticFixture(releaseId = "native-integration-v5")
-
-            val details = repository.details(REVIEW_ID)
-            assertEquals(1_000L, details.retainedEvidence?.slmFields?.get("amount")
-                ?.normalizedValueJson?.let(::JSONObject)?.getLong("minor_units"))
-
-            repository.resolve(automaticCommand(includeAccount = true), NOW)
-            assertEquals(1, database.transactionDao().count())
-        }
-
-    @Test
-    fun `legacy review-only proposal confirms idempotently and reuses owned alias`() = runBlocking {
-        insertOwnedAlias("existing-account", "Existing card")
-        val reviewId = insertLegacyReviewOnlyFixture()
-        val command = SmsReviewCommand(ACTION_ID, reviewId, 0, SmsReviewAction.CONFIRM)
-
-        val first = repository.resolve(command, NOW)
-        val replay = repository.resolve(command, NOW + 1)
-
-        assertFalse(first.replayed)
-        assertTrue(replay.replayed)
-        assertFails {
-            repository.resolve(command.copy(reviewCaseId = "another-review"), NOW + 2)
-        }
-        assertEquals(1, database.accountDao().getAllOnce().size)
-        assertEquals(1, database.transactionDao().count())
-        val transaction = database.transactionDao().getBySourceEvent(LEGACY_SOURCE_ID, LEGACY_EVENT_ID)!!
-        assertEquals("existing-account", transaction.accountId)
-        assertEquals(LEGACY_RECEIPT_TIME, transaction.date)
-        assertEquals(1, database.transactionRevisionDao().getHistory(transaction.id).size)
-        assertEquals("confirmed", database.smsProcessingDao().getReviewCase(reviewId)?.state)
+        // H-01: Review REJECT blanks raw SMS body/sender and scrubs analysis/selector/extension/draft artifacts.
+        val sourceAfterReject = database.smsProcessingDao().getSource(SOURCE_ID)!!
+        assertEquals("", sourceAfterReject.rawMessage)
+        assertEquals("", sourceAfterReject.sender)
+        assertEquals(SmsProcessingStore.RETENTION_TOMBSTONED_REJECTED, sourceAfterReject.retentionState)
+        assertTrue(!sourceAfterReject.tombstoneMetadataJson.isNullOrBlank())
+        val ext = database.smsProcessingDao().getReviewCaseV2Extension(REVIEW_ID)!!
+        assertEquals("[]", ext.analyzerSuggestionsJson)
+        assertEquals("[]", ext.fieldEvidenceJson)
     }
 
     @Test
-    fun `legacy review-only confirm creates account when absent and saves draft safely`() = runBlocking {
-        val reviewId = insertLegacyReviewOnlyFixture()
-        val clearedAmount = SmsFieldCorrection(
-            field = "amount",
-            classification = SmsFieldGroundingClassification.SUPPLIED_SOURCE_SUPPORTED_CANDIDATE_MISS,
-            previousRevisionId = null,
-            candidateId = null,
-            evidenceJson = null,
-            newValueJson = "null"
+    fun `reject scrubs analysis and selector request payloads across source operations`() = runBlocking {
+        insertAutomaticFixture(releaseId = CONSOLIDATED_RELEASE, includeExistingAccount = false)
+        database.smsProcessingDao().insertAnalysis(
+            SmsProcessingAnalysisEntity(
+                id = "rev-an-1",
+                operationId = OPERATION_ID,
+                analysisId = "a1",
+                contractVersion = "pocketfinancer.sms-analysis/2",
+                sourceHash = SmsProcessingStore.sha256(SOURCE),
+                configurationHash = "c".repeat(64),
+                canonicalJson = "{\"raw_text\":\"$SOURCE\"}",
+                createdAt = NOW
+            )
+        )
+        database.smsProcessingDao().insertSelectorAttempt(
+            com.pocketfinancer.data.db.entity.SmsSelectorAttemptEntity(
+                id = "rev-att-1",
+                operationId = OPERATION_ID,
+                attemptIndex = 0,
+                runtimeProfileJson = "{}",
+                requestJson = "{\"prompt\":\"$SOURCE\"}",
+                rawOutput = "{\"decision\":\"posted\"}",
+                outputByteCount = 22,
+                completion = "complete",
+                validatedSelectionJson = null,
+                safeErrorCode = null,
+                startedAt = NOW,
+                completedAt = NOW + 1
+            )
         )
 
         repository.resolve(
-            SmsReviewCommand(ACTION_ID, reviewId, 0, SmsReviewAction.SAVE_DRAFT, listOf(clearedAmount)),
+            SmsReviewCommand(ACTION_ID, REVIEW_ID, 0, SmsReviewAction.REJECT),
             NOW
         )
-        val restored = repository.details(reviewId)
-        assertEquals("draft", restored.reviewCase.state)
-        assertEquals(1, restored.reviewCase.revision)
-        assertEquals(clearedAmount, restored.draftCorrections.single())
-        assertEquals(125_000, restored.draftProposal?.amountMinorUnits)
-        assertEquals(0, database.transactionDao().count())
-        assertEquals(0, database.accountDao().getAllOnce().size)
 
-        repository.resolve(
-            SmsReviewCommand(UUID.randomUUID().toString(), reviewId, 1, SmsReviewAction.CONFIRM),
-            NOW + 1
-        )
-        assertEquals(1, database.accountDao().getAllOnce().size)
-        assertEquals(1, database.transactionDao().count())
+        assertEquals("{}", database.smsProcessingDao().getAnalysis(OPERATION_ID)?.canonicalJson)
+        assertEquals("{}", database.smsProcessingDao().getLatestSelectorAttempt(OPERATION_ID)?.requestJson)
+        assertNull(database.smsProcessingDao().getLatestSelectorAttempt(OPERATION_ID)?.rawOutput)
     }
 
     @Test
-    fun `invalid grounded result, mismatched event, duplicate fields, and ambiguous aliases roll back`() =
+    fun `ambiguous account matches expose matchingAccountIds and selecting account_id attaches confirmed alias`() =
         runBlocking {
-            val badResultReview = insertLegacyReviewOnlyFixture(
-                result = legacyResultJson().replace("125000", "125001")
+            val altAccountId = "account-alt-2"
+            database.accountDao().insert(
+                AccountEntity(altAccountId, "Alt Bank XX1234", "Alt Bank", "manual", NOW, NOW)
             )
-            assertFails {
-                repository.resolve(
-                    SmsReviewCommand(ACTION_ID, badResultReview, 0, SmsReviewAction.CONFIRM),
-                    NOW
-                )
-            }
-            assertNoLegacySideEffects(badResultReview)
-
-            database.clearAllTables()
-            val badEventReview = insertLegacyReviewOnlyFixture(
-                result = legacyResultJson().replace(
-                    "\"source_event_key\":\"$LEGACY_EVENT_ID\"",
-                    "\"source_event_key\":\"another-event\""
+            insertAutomaticFixture(releaseId = CONSOLIDATED_RELEASE, includeExistingAccount = true)
+            val aliasHash = SmsProcessingStore.sha256("suffix:1234")
+            database.transactionRevisionDao().insertAccountAlias(
+                AccountAliasEntity(
+                    id = UUID.randomUUID().toString(),
+                    accountId = ACCOUNT_ID,
+                    normalizedAliasHash = aliasHash,
+                    aliasKind = "suffix",
+                    matchingScope = GroundedAccountResolver.MATCHING_SCOPE,
+                    confirmedByUser = true,
+                    createdAt = NOW - 50
                 )
             )
-            assertFails {
-                repository.resolve(
-                    SmsReviewCommand(ACTION_ID, badEventReview, 0, SmsReviewAction.CONFIRM),
-                    NOW
+            database.transactionRevisionDao().insertAccountAlias(
+                AccountAliasEntity(
+                    id = UUID.randomUUID().toString(),
+                    accountId = altAccountId,
+                    normalizedAliasHash = aliasHash,
+                    aliasKind = "suffix",
+                    matchingScope = GroundedAccountResolver.MATCHING_SCOPE,
+                    confirmedByUser = true,
+                    createdAt = NOW - 40
                 )
-            }
-            assertNoLegacySideEffects(badEventReview)
-
-            database.clearAllTables()
-            val dupFieldReview = insertLegacyReviewOnlyFixture()
-            val duplicateCorrection = SmsFieldCorrection(
-                field = "amount",
-                classification = SmsFieldGroundingClassification.SUPPLIED_SOURCE_SUPPORTED_CANDIDATE_MISS,
-                previousRevisionId = null,
-                candidateId = null,
-                evidenceJson = """{"start_scalar":0,"end_scalar":12,"text":"INR 1,250.00"}""",
-                newValueJson = """{"minor_units":125000,"currency":"INR"}"""
             )
-            assertFails {
-                repository.resolve(
-                    SmsReviewCommand(
-                        ACTION_ID,
-                        dupFieldReview,
-                        0,
-                        SmsReviewAction.CONFIRM,
-                        listOf(duplicateCorrection, duplicateCorrection)
-                    ),
-                    NOW
-                )
-            }
-            assertNoLegacySideEffects(dupFieldReview)
 
-            database.clearAllTables()
-            insertOwnedAlias("account-one", "First card")
-            insertOwnedAlias("account-two", "Second card")
-            val ambiguousReview = insertLegacyReviewOnlyFixture()
-            assertFails {
-                repository.resolve(
-                    SmsReviewCommand(ACTION_ID, ambiguousReview, 0, SmsReviewAction.CONFIRM),
-                    NOW
-                )
-            }
-            assertEquals(2, database.accountDao().getAllOnce().size)
-            assertEquals(0, database.transactionDao().count())
-            assertNull(database.smsProcessingDao().getFeedbackByAction(ACTION_ID))
-            assertEquals(0, database.smsProcessingDao().getReviewCase(ambiguousReview)?.revision)
+            val details = repository.details(REVIEW_ID)
+            assertEquals(setOf(ACCOUNT_ID, altAccountId), details.matchingAccountIds.toSet())
+
+            repository.resolve(automaticCommand(includeAccount = true), NOW)
+            assertEquals(ACCOUNT_ID, database.transactionDao().getBySourceEvent(SOURCE_ID, EVENT_ID)?.accountId)
         }
 
-    private suspend fun assertNoLegacySideEffects(reviewId: String) {
-        assertEquals(0, database.accountDao().getAllOnce().size)
-        assertEquals(0, database.transactionDao().count())
-        assertNull(database.smsProcessingDao().getFeedbackByAction(ACTION_ID))
-        assertEquals(0, database.smsProcessingDao().getReviewCase(reviewId)?.revision)
+    @Test
+    fun `details surface 5-minute duplicate window match summaries for H-08 review comparison`() = runBlocking {
+        insertAutomaticFixture(releaseId = CONSOLIDATED_RELEASE, includeExistingAccount = true)
+        database.transactionDao().insert(
+            com.pocketfinancer.data.db.entity.TransactionEntity(
+                id = "window-match-tx",
+                amount = 10.0,
+                merchant = "PRIOR SHOP",
+                date = RECEIPT_TIME - 60_000L,
+                type = "debit",
+                accountId = ACCOUNT_ID,
+                rawMessage = "INR 10.00 debited from XX1234 at PRIOR SHOP",
+                sender = "AX-TEST",
+                sourceProviderMessageId = "provider-prior",
+                exactMinorUnits = 1_000L,
+                currencyCode = "INR",
+                currencyScale = 2,
+                sourceEventId = "legacy"
+            )
+        )
+        database.smsProcessingDao().insertReconstructedResult(
+            SmsReconstructedResultEntity(
+                id = "recon-dup",
+                operationId = OPERATION_ID,
+                contractVersion = "pocketfinancer.processing-result/3",
+                recognitionDecision = "posted",
+                semanticResultJson = JSONObject()
+                    .put("contract", "pocketfinancer.processing-result/3")
+                    .put("status", "blocked")
+                    .put("recognition_decision", "posted")
+                    .put(
+                        "semantic_result",
+                        JSONObject()
+                            .put("money", JSONObject().put("minor_units", 1_000L).put("currency", "INR"))
+                            .put("direction", "debit")
+                            .put("account_reference", "1234")
+                            .put("counterparty", "shop")
+                            .put(
+                                "evidence",
+                                JSONObject()
+                                    .put("amount", span(0, 9, "INR 10.00"))
+                                    .put("direction", span(10, 14, "sent"))
+                                    .put("account", span(20, 26, "XX1234"))
+                                    .put("counterparty", span(30, 34, "SHOP"))
+                            )
+                    )
+                    .put(
+                        "receipt_timestamp",
+                        JSONObject().put("epoch_ms", RECEIPT_TIME).put("provenance", "platform_received").put("read_only", true)
+                    )
+                    .put(
+                        "account_resolution",
+                        JSONObject()
+                            .put("status", "uniquely_resolved")
+                            .put("match_count", 1)
+                            .put("account_id", ACCOUNT_ID)
+                            .put("normalized_reference", "suffix:1234")
+                            .put("matched_alias_hash", SmsProcessingStore.sha256("suffix:1234"))
+                            .put("provenance", "pocketfinancer.account-resolution-profile/1")
+                    )
+                    .put(
+                        "duplicate_assessment",
+                        JSONObject()
+                            .put("status", "possible_duplicate")
+                            .put("idempotency_key", SOURCE_ID)
+                            .put("source_event_key", EVENT_ID)
+                            .put(
+                                "transaction_fingerprint",
+                                SmsProcessingStore.sha256("1000\u0000INR\u0000debit\u0000$ACCOUNT_ID\u0000$RECEIPT_TIME")
+                            )
+                    )
+                    .toString(),
+                transactionFingerprint = SmsProcessingStore.sha256("1000\u0000INR\u0000debit\u0000$ACCOUNT_ID\u0000$RECEIPT_TIME"),
+                createdAt = NOW
+            )
+        )
+
+        val details = repository.details(REVIEW_ID)
+        assertEquals(1, details.windowDuplicateMatchCount)
+        assertEquals(listOf("window-match-tx"), details.duplicateMatches.map { it.transactionId })
+        assertEquals("PRIOR SHOP", details.duplicateMatches.single().merchant)
+        assertEquals("A/c XX1234", details.duplicateMatches.single().accountLabel)
+    }
+
+    @Test
+    fun `reactive open case and inbox observers reflect new and resolved reviews`() = runBlocking {
+        assertEquals(0, repository.observeOpenCaseCount().first())
+        assertTrue(repository.observeOpenInboxItems().first().isEmpty())
+
+        insertAutomaticFixture(releaseId = CONSOLIDATED_RELEASE, includeExistingAccount = true)
+        assertEquals(1, repository.observeOpenCaseCount().first())
+        val inbox = repository.observeOpenInboxItems().first()
+        assertEquals(1, inbox.size)
+        assertEquals(1_000L, inbox.single().amountMinorUnits)
+        assertEquals("INR", inbox.single().currency)
+
+        repository.resolve(automaticCommand(includeAccount = true), NOW)
+        assertEquals(0, repository.observeOpenCaseCount().first())
+        assertTrue(repository.observeOpenInboxItems().first().isEmpty())
     }
 
     private suspend fun insertAutomaticFixture(
@@ -379,124 +426,17 @@ class SmsReviewRepositoryTest {
         )
     }
 
-    private suspend fun insertLegacyReviewOnlyFixture(result: String = legacyResultJson()): String {
-        val dao = database.smsProcessingDao()
-        val configurationPayload = JSONObject()
-            .put("contract", "pocketfinancer.processing-config/4")
-            .put("contract_release", JSONObject().put("release_id", "native-integration-v4"))
-            .put(
-                "extractor",
-                JSONObject()
-                    .put("model_file_sha256", "a".repeat(64))
-                    .put("model_identity_kind", "file_sha256")
-            )
-            .put("persistence_policy", JSONObject().put("rollout_mode", "review_only"))
-            .put("source_ref_hash", SmsProcessingStore.sha256(LEGACY_SOURCE_ID))
-        val configurationHash = SmsProcessingStore.sha256(canonical(configurationPayload))
-        val configuration = JSONObject(configurationPayload.toString())
-            .put("config_hash", configurationHash)
-        val reviewId = UUID.randomUUID().toString()
-        dao.insertSource(
-            AdmittedSmsSourceEntity(
-                id = LEGACY_SOURCE_ID,
-                sourceConnector = "synthetic-test",
-                sourceMessageId = "message-1",
-                sourceProviderMessageId = null,
-                sourceFingerprint = "b".repeat(64),
-                sourceAlternateFingerprint = null,
-                sender = "SYNTH-BANK",
-                rawMessage = LEGACY_SOURCE,
-                sourceTimestamp = LEGACY_RECEIPT_TIME,
-                messageType = 1,
-                origin = "test",
-                admissionReceiptId = UUID.randomUUID().toString(),
-                admittedAt = NOW,
-                retentionState = "retained"
-            )
-        )
-        dao.insertOperation(
-            SmsProcessingOperationEntity(
-                id = LEGACY_OPERATION_ID,
-                sourceId = LEGACY_SOURCE_ID,
-                parentOperationId = null,
-                stableEventId = LEGACY_EVENT_ID,
-                trigger = "test",
-                configurationJson = canonical(configuration),
-                configurationHash = configurationHash,
-                contractReleaseId = "native-integration-v4",
-                state = "retained_for_review",
-                transitionSequence = 1,
-                ownerToken = null,
-                ownerGeneration = 1,
-                claimExpiresAt = null,
-                createdAt = NOW,
-                updatedAt = NOW,
-                settledAt = NOW,
-                settlementReceiptJson = null,
-                deletionEpoch = 0
-            )
-        )
-        dao.insertAnalysis(
-            SmsProcessingAnalysisEntity(
-                id = UUID.randomUUID().toString(),
-                operationId = LEGACY_OPERATION_ID,
-                analysisId = "analysis",
-                contractVersion = "pocketfinancer.sms-analysis/2",
-                sourceHash = SmsProcessingStore.sha256(LEGACY_SOURCE),
-                configurationHash = configurationHash,
-                canonicalJson = "{}",
-                createdAt = NOW
-            )
-        )
-        dao.insertReconstructedResult(
-            SmsReconstructedResultEntity(
-                id = UUID.randomUUID().toString(),
-                operationId = LEGACY_OPERATION_ID,
-                contractVersion = "pocketfinancer.processing-result/3",
-                recognitionDecision = "posted",
-                semanticResultJson = result,
-                createdAt = NOW
-            )
-        )
-        dao.insertReviewCase(
-            SmsReviewCaseEntity(
-                id = reviewId,
-                sourceId = LEGACY_SOURCE_ID,
-                currentOperationId = LEGACY_OPERATION_ID,
-                state = "open",
-                revision = 0,
-                reasonCodesJson = "[\"review_only_rollout\"]",
-                draftJson = null,
-                stableEventIdsJson = "[\"$LEGACY_EVENT_ID\"]",
-                createdAt = NOW,
-                updatedAt = NOW
-            )
-        )
-        return reviewId
-    }
-
-    private suspend fun insertOwnedAlias(accountId: String, name: String) {
-        database.accountDao().insert(
-            AccountEntity(
-                id = accountId,
-                name = name,
-                bank = "Synthetic bank",
-                type = "card",
-                createdAt = NOW,
-                updatedAt = NOW
-            )
-        )
-        database.transactionRevisionDao().insertAccountAlias(
-            AccountAliasEntity(
-                id = UUID.randomUUID().toString(),
-                accountId = accountId,
-                normalizedAliasHash = SmsProcessingStore.sha256("suffix:1234"),
-                aliasKind = "suffix",
-                matchingScope = GroundedAccountResolver.MATCHING_SCOPE,
-                confirmedByUser = true,
-                createdAt = NOW
-            )
-        )
+    private fun canonical(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(
+            prefix = "{", postfix = "}", separator = ","
+        ) { key -> "${JSONObject.quote(key)}:${canonical(value.get(key))}" }
+        is JSONArray -> (0 until value.length()).joinToString(
+            prefix = "[", postfix = "]", separator = ","
+        ) { canonical(value.get(it)) }
+        is String -> JSONObject.quote(value)
+        is Boolean, is Int, is Long -> value.toString()
+        else -> error("Unsupported value")
     }
 
     private fun automaticCommand(
@@ -570,53 +510,6 @@ class SmsReviewRepositoryTest {
         .put("end_scalar", end)
         .put("text", text)
 
-    private fun legacyResultJson(): String = """
-        {
-          "contract":"pocketfinancer.processing-result/3",
-          "status":"blocked",
-          "recognition_decision":"posted",
-          "semantic_result":{
-            "money":{"minor_units":125000,"currency":"INR"},
-            "direction":"debit",
-            "account_reference":"1234",
-            "counterparty":"synthetic cafe",
-            "evidence":{
-              "amount":{"start_scalar":0,"end_scalar":12,"text":"INR 1,250.00"},
-              "direction":{"start_scalar":13,"end_scalar":20,"text":"debited"},
-              "account":{"start_scalar":26,"end_scalar":32,"text":"XX1234"},
-              "counterparty":{"start_scalar":36,"end_scalar":50,"text":"SYNTHETIC CAFE"}
-            }
-          },
-          "receipt_timestamp":{"epoch_ms":$LEGACY_RECEIPT_TIME,"provenance":"platform_received","read_only":true},
-          "account_resolution":{
-            "status":"unresolved","match_count":0,"account_id":null,
-            "normalized_reference":"suffix:1234","matched_alias_hash":null,
-            "provenance":"pocketfinancer.account-resolution-profile/1"
-          },
-          "duplicate_assessment":{
-            "status":"clear","idempotency_key":"$LEGACY_SOURCE_ID",
-            "source_event_key":"$LEGACY_EVENT_ID","transaction_fingerprint":"${legacyFingerprint()}"
-          }
-        }
-    """.trimIndent()
-
-    private fun legacyFingerprint(): String = SmsProcessingStore.sha256(
-        "125000\u0000INR\u0000debit\u0000\u0000$LEGACY_RECEIPT_TIME"
-    )
-
-    private fun canonical(value: Any?): String = when (value) {
-        null, JSONObject.NULL -> "null"
-        is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(
-            prefix = "{", postfix = "}", separator = ","
-        ) { key -> "${JSONObject.quote(key)}:${canonical(value.get(key))}" }
-        is JSONArray -> (0 until value.length()).joinToString(
-            prefix = "[", postfix = "]", separator = ","
-        ) { canonical(value.get(it)) }
-        is String -> JSONObject.quote(value)
-        is Boolean, is Int, is Long -> value.toString()
-        else -> error("Unsupported value")
-    }
-
     private companion object {
         const val CONSOLIDATED_RELEASE = "pocketfinancer.sms-pipeline/1"
         const val SOURCE = "INR 10.00 sent from XX1234 to SHOP."
@@ -628,11 +521,5 @@ class SmsReviewRepositoryTest {
         const val EVENT_ID = "22222222-2222-4222-8222-222222222222"
         const val REVIEW_ID = "33333333-3333-4333-8333-333333333333"
         const val ACTION_ID = "44444444-4444-4444-8444-444444444444"
-
-        const val LEGACY_RECEIPT_TIME = 1_234_567L
-        const val LEGACY_SOURCE_ID = "source-legacy"
-        const val LEGACY_OPERATION_ID = "operation-legacy"
-        const val LEGACY_EVENT_ID = "event-legacy"
-        const val LEGACY_SOURCE = "INR 1,250.00 debited from XX1234 at SYNTHETIC CAFE"
     }
 }

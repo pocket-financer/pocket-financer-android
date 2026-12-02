@@ -155,6 +155,36 @@ class InsightsViewModelTest {
             collector.cancel()
         }
 
+    @Test
+    fun `mixed currencies are bucketed separately and never summed raw`() =
+        runTest(testDispatcher) {
+            val now = Calendar.getInstance()
+            val morning = timestampInCurrentMonth(now, hour = 9)
+            val txs = listOf(
+                tx("inr-1", 500.0, "Swiggy", TransactionType.DEBIT, morning, "HDFC ••1234", "INR"),
+                tx("inr-2", 250.0, "Zomato", TransactionType.DEBIT, morning, "HDFC ••1234", "INR"),
+                tx("usd-1", 40.0, "Cloud", TransactionType.DEBIT, morning, "Chase ••9999", "USD")
+            )
+            val repo = mockk<TransactionRepository>()
+            every { repo.getAllByDateDesc() } returns MutableStateFlow(txs)
+
+            val viewModel = InsightsViewModel(repo)
+            val collector = backgroundScope.launch { viewModel.uiState.collect() }
+            runCurrent()
+
+            assertEquals(listOf("INR", "USD"), viewModel.uiState.value.availableCurrencies)
+            assertEquals("INR", viewModel.uiState.value.selectedCurrency)
+            assertEquals(750.0, viewModel.uiState.value.totalDebit, 0.001)
+
+            viewModel.selectCurrency("USD")
+            runCurrent()
+            assertEquals("USD", viewModel.uiState.value.selectedCurrency)
+            assertEquals(40.0, viewModel.uiState.value.totalDebit, 0.001)
+            assertEquals(listOf("Cloud"), viewModel.uiState.value.topMerchants.map { it.merchant })
+
+            collector.cancel()
+        }
+
     private fun timestampInCurrentMonth(base: Calendar, hour: Int): Long =
         (base.clone() as Calendar).apply {
             set(Calendar.DAY_OF_MONTH, 1)
@@ -170,7 +200,8 @@ class InsightsViewModelTest {
         merchant: String,
         type: TransactionType,
         date: Long,
-        accountLabel: String?
+        accountLabel: String?,
+        currencyCode: String? = null
     ) = Transaction(
         id = id,
         amount = amount,
@@ -180,6 +211,7 @@ class InsightsViewModelTest {
         accountId = "acct-1",
         accountLabel = accountLabel,
         rawMessage = "Synthetic SMS for $merchant",
-        sender = "AX-SYNTH"
+        sender = "AX-SYNTH",
+        currencyCode = currencyCode
     )
 }

@@ -1,7 +1,10 @@
 package com.pocketfinancer.data.repository
 
+import androidx.room.withTransaction
+import com.pocketfinancer.data.db.AppDatabase
 import com.pocketfinancer.data.db.dao.AccountDao
 import com.pocketfinancer.data.db.dao.TransactionDao
+import com.pocketfinancer.data.db.dao.TransactionRevisionDao
 import com.pocketfinancer.data.db.entity.AccountEntity
 import com.pocketfinancer.data.model.Account
 import kotlinx.coroutines.flow.Flow
@@ -16,10 +19,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class AccountRepository (
+class AccountRepository(
     private val accountDao: AccountDao,
     private val transactionDao: TransactionDao,
-    runConsolidationOnInit: Boolean = true
+    runConsolidationOnInit: Boolean = true,
+    private val appDatabase: AppDatabase? = null,
+    private val revisionDao: TransactionRevisionDao? = null
 ) {
     private val accountMutationMutex = Mutex()
     // Construction cannot suspend. Production setup therefore runs lazily
@@ -28,9 +33,17 @@ class AccountRepository (
 
     @Inject
     constructor(
+        appDatabase: AppDatabase,
         accountDao: AccountDao,
-        transactionDao: TransactionDao
-    ) : this(accountDao, transactionDao, runConsolidationOnInit = true)
+        transactionDao: TransactionDao,
+        revisionDao: TransactionRevisionDao
+    ) : this(
+        accountDao = accountDao,
+        transactionDao = transactionDao,
+        runConsolidationOnInit = true,
+        appDatabase = appDatabase,
+        revisionDao = revisionDao
+    )
 
     suspend fun consolidateAccounts() = accountMutationMutex.withLock {
         consolidateAccountsLocked()
@@ -87,12 +100,23 @@ class AccountRepository (
         canonical: AccountEntity,
         duplicates: List<AccountEntity>
     ) {
-        duplicates.forEach { duplicate ->
-            transactionDao.updateTransactionsAccount(
-                duplicate.id,
-                canonical.id
-            )
-            accountDao.delete(duplicate.id)
+        if (duplicates.isEmpty()) return
+        val mergeBlock: suspend () -> Unit = {
+            duplicates.forEach { duplicate ->
+                transactionDao.updateTransactionsAccount(
+                    duplicate.id,
+                    canonical.id
+                )
+                revisionDao?.deleteDuplicateAliasesBeforeRepoint(duplicate.id, canonical.id)
+                revisionDao?.repointAccountAliases(duplicate.id, canonical.id)
+                accountDao.delete(duplicate.id)
+            }
+        }
+        val db = appDatabase
+        if (db != null) {
+            db.withTransaction { mergeBlock() }
+        } else {
+            mergeBlock()
         }
     }
 

@@ -2,6 +2,7 @@ package com.pocketfinancer.ui.settings
 
 import android.content.Context
 import androidx.core.app.NotificationManagerCompat
+import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.hardware.isPublishedModelArtifact
@@ -32,6 +33,7 @@ data class LocalFinancialEraseRecoveryResult(
 class LocalFinancialEraseRecovery internal constructor(
     private val setupImportStore: SetupImportStore,
     private val transactionRepository: TransactionRepository,
+    private val processingConfigurationRepository: ProcessingConfigurationRepository,
     private val modelStorage: SlmModelStorage,
     private val smsWorkController: SmsWorkController,
     private val cancelFinancialNotifications: () -> Unit
@@ -41,11 +43,13 @@ class LocalFinancialEraseRecovery internal constructor(
         @ApplicationContext context: Context,
         setupImportStore: SetupImportStore,
         transactionRepository: TransactionRepository,
+        processingConfigurationRepository: ProcessingConfigurationRepository,
         modelStorage: SlmModelStorage,
         smsWorkController: SmsWorkController
     ) : this(
         setupImportStore = setupImportStore,
         transactionRepository = transactionRepository,
+        processingConfigurationRepository = processingConfigurationRepository,
         modelStorage = modelStorage,
         smsWorkController = smsWorkController,
         cancelFinancialNotifications = {
@@ -75,7 +79,10 @@ class LocalFinancialEraseRecovery internal constructor(
                         }
                     },
                     onDurableEraseStarted = {},
-                    clearEncryptedData = transactionRepository::clearDatabase,
+                    clearEncryptedData = {
+                        transactionRepository.clearDatabase()
+                        processingConfigurationRepository.clear()
+                    },
                     cancelFinancialNotifications = cancelFinancialNotifications,
                     resetInMemoryState = {},
                     commitSetupReset = {

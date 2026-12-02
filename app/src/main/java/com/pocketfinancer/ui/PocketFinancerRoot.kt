@@ -1,7 +1,5 @@
 package com.pocketfinancer.ui
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -12,7 +10,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -184,40 +181,25 @@ fun PocketFinancerRoot() {
                     composable(Screen.Insights.route) { InsightsScreen() }
                     composable(Screen.Settings.route) { SettingsScreen() }
                     composable(Screen.Reviews.route) {
-                        ReviewInboxScreen(onOpenReview = { reviewCaseId ->
-                            navController.navigate(Screen.ReviewDetail.route(reviewCaseId))
-                        })
+                        ReviewInboxScreen(
+                            onOpenReview = { reviewCaseId ->
+                                navController.navigate(Screen.ReviewDetail.route(reviewCaseId))
+                            },
+                            onNavigateBack = { navController.popBackStack() }
+                        )
                     }
                     composable(Screen.ReviewDetail.route) { entry ->
                         val reviewCaseId = entry.arguments?.getString("reviewCaseId")
                         if (reviewCaseId != null) {
                             ReviewDetailScreen(
                                 reviewCaseId = reviewCaseId,
-                                onFinished = {
-                                    navController.navigate(Screen.Transactions.route) {
-                                        popUpTo(navController.graph.findStartDestination().id)
-                                        launchSingleTop = true
-                                    }
-                                }
+                                onNavigateBack = { navController.popBackStack() },
+                                onFinished = { navController.popBackStack() }
                             )
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PlaceholderScreen(title: String) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = title,
-            color = M3_OnSurfaceVariant,
-            style = androidx.compose.material3.MaterialTheme.typography.titleMedium
-        )
     }
 }

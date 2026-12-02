@@ -1,11 +1,13 @@
 package com.pocketfinancer.ui.review
 
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
+import com.pocketfinancer.data.repository.DuplicateWindowTransactionSummary
 import com.pocketfinancer.data.repository.SmsFieldCorrection
 import com.pocketfinancer.data.repository.SmsFieldGroundingClassification
 import com.pocketfinancer.data.repository.SmsReviewAction
 import com.pocketfinancer.data.repository.SmsReviewCommand
 import com.pocketfinancer.data.repository.SmsReviewDetails
+import com.pocketfinancer.data.repository.SmsReviewInboxItem
 import com.pocketfinancer.data.repository.SmsReviewRepository
 import com.pocketfinancer.pipeline.PipelineService
 import io.mockk.coEvery
@@ -57,9 +59,18 @@ class ReviewViewModelTest {
     @Test
     fun `loadInbox and loadDetails surface data and sanitize repository errors`() =
         runTest(testDispatcher) {
-            val repository = mockk<SmsReviewRepository>()
+            val repository = mockk<SmsReviewRepository>(relaxed = true)
             val caseItem = mockk<SmsReviewCaseEntity>(relaxed = true)
-            coEvery { repository.openCases() } returns listOf(caseItem)
+            val inboxItem = SmsReviewInboxItem(
+                reviewCase = caseItem,
+                sender = "AX-HDFCBK",
+                receiptTimestampEpochMs = 1_000L,
+                direction = "debit",
+                amountMinorUnits = 50_000L,
+                currency = "INR",
+                counterparty = "Coffee Shop"
+            )
+            coEvery { repository.openInboxItems() } returns listOf(inboxItem)
             val details = mockDetails("review-1", revision = 2L)
             coEvery { repository.details("review-1") } returns details
 
@@ -68,6 +79,7 @@ class ReviewViewModelTest {
             runCurrent()
             assertFalse(model.state.value.loading)
             assertEquals(listOf(caseItem), model.state.value.cases)
+            assertEquals(listOf(inboxItem), model.state.value.inboxItems)
             assertNull(model.state.value.error)
 
             model.loadDetails("review-1")
@@ -75,11 +87,50 @@ class ReviewViewModelTest {
             assertEquals(details, model.state.value.details)
             assertFalse(model.state.value.actionCompleted)
 
-            coEvery { repository.openCases() } throws IllegalStateException("sqlcipher raw error")
+            coEvery { repository.openInboxItems() } throws IllegalStateException("sqlcipher raw error")
             model.loadInbox()
             runCurrent()
             assertNotNull(model.state.value.error)
             assertFalse(model.state.value.error!!.contains("sqlcipher"))
+        }
+
+    @Test
+    fun `ambiguous account error surfaces actionable message and helpers delegate safely`() =
+        runTest(testDispatcher) {
+            val repository = mockk<SmsReviewRepository>(relaxed = true)
+            val details = mockDetails("review-ambig", revision = 1L)
+            coEvery { repository.details("review-ambig") } returns details
+            coEvery { repository.resolve(any(), any()) } throws
+                IllegalStateException("Account reference is ambiguous")
+            coEvery { repository.matchingAccountIds("1234") } returns listOf("acct-1", "acct-2")
+            val dupMatch = DuplicateWindowTransactionSummary(
+                transactionId = "tx-1",
+                merchant = "Cafe",
+                direction = "debit",
+                amountMinorUnits = 25_000L,
+                currencyCode = "INR",
+                accountId = "acct-1",
+                accountLabel = "HDFC 1234",
+                occurredAtEpochMs = 5_000L
+            )
+            coEvery {
+                repository.matchingDuplicatesInWindow(any(), any(), any(), any(), any(), any(), any(), any())
+            } returns listOf(dupMatch)
+
+            val model = ReviewViewModel(repository, mockk())
+            model.loadDetails("review-ambig")
+            runCurrent()
+
+            assertEquals(listOf("acct-1", "acct-2"), model.matchingAccountIds("1234"))
+            assertEquals(
+                listOf(dupMatch),
+                model.matchingDuplicatesInWindow("acct-1", "debit", 25_000L, "INR", 5_000L)
+            )
+
+            model.resolveGrounded(SmsReviewAction.CORRECT, emptyList())
+            runCurrent()
+            assertTrue(model.state.value.error?.contains("Multiple local accounts match") == true)
+            assertFalse(model.state.value.actionCompleted)
         }
 
     @Test
@@ -140,7 +191,7 @@ class ReviewViewModelTest {
 
             assertFalse(model.state.value.actionCompleted)
             assertEquals(refreshed, model.state.value.details)
-            coVerify(exactly = 0) { repository.openCases() }
+            coVerify(exactly = 0) { repository.openInboxItems() }
         }
 
     @Test
@@ -178,7 +229,7 @@ class ReviewViewModelTest {
             runCurrent()
             assertNull(model.state.value.error)
             assertTrue(model.state.value.actionCompleted)
-            coVerify(exactly = 1) { repository.openCases() }
+            coVerify(exactly = 1) { repository.openInboxItems() }
         }
 
     @Test
@@ -207,7 +258,7 @@ class ReviewViewModelTest {
             assertEquals("review-confirm", commandSlot.captured.reviewCaseId)
             assertEquals(4L, commandSlot.captured.expectedRevision)
             assertEquals(SmsReviewAction.CONFIRM, commandSlot.captured.action)
-            coVerify(exactly = 1) { repository.openCases() }
+            coVerify(exactly = 1) { repository.openInboxItems() }
         }
 
     private fun mockDetails(id: String, revision: Long): SmsReviewDetails {

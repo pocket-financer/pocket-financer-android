@@ -14,6 +14,7 @@ import com.pocketfinancer.inference.SlmLease
 import com.pocketfinancer.inference.SlmModelSpec
 import com.pocketfinancer.inference.SlmPerformanceData
 import com.pocketfinancer.pipeline.sms.DefaultSmsProcessingCoordinator
+import com.pocketfinancer.pipeline.sms.PreparedSmsOperationSnapshot
 import com.pocketfinancer.pipeline.sms.SmsContractAssets
 import com.pocketfinancer.pipeline.sms.SmsModelIdentity
 import com.pocketfinancer.pipeline.sms.SmsOperationConfiguration
@@ -55,17 +56,31 @@ class PipelineServiceTest {
     fun setUp() {
         store = mockk(relaxed = true)
         admittedSources.clear()
-        coEvery { store.admitForProcessing(any(), any()) } coAnswers {
+        coEvery { store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any()) } coAnswers {
             val source = arg<AdmittedSmsSourceEntity>(0)
             admittedSources += source
-            val create = arg<suspend (AdmittedSmsSourceEntity) -> String?>(1)
-            if (create(source) == null) SmsProcessingAdmission.AwaitingConfiguration else
+            val prepare = arg<suspend (AdmittedSmsSourceEntity) -> PreparedSmsOperationSnapshot?>(1)
+            val create = arg<suspend (AdmittedSmsSourceEntity, PreparedSmsOperationSnapshot) -> String>(2)
+            val prepared = prepare(source)
+            if (prepared == null) {
+                SmsProcessingAdmission.AwaitingConfiguration
+            } else {
+                create(source, prepared)
                 SmsProcessingAdmission.Claimed(
                     source, operation(source.id),
                     SmsOperationClaim(snapshot.operationId, "owner", 1, Long.MAX_VALUE)
                 )
+            }
         }
         snapshotFactory = mockk()
+        val preparedSnapshot = PreparedSmsOperationSnapshot(snapshot, operation())
+        every {
+            snapshotFactory.prepare(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any()
+            )
+        } returns preparedSnapshot
+        coEvery { snapshotFactory.persistPrepared(preparedSnapshot) } returns snapshot
         configuration = mockk()
         coordinator = mockk()
         grammarPreferences = mockk()
@@ -112,7 +127,9 @@ class PipelineServiceTest {
         assertEquals(sms.body, source.rawMessage)
         assertEquals(sms.sourceTimestamp, source.sourceTimestamp)
         assertEquals(sms.type, source.messageType)
-        coVerify(exactly = 0) { store.admitForProcessing(any(), any()) }
+        coVerify(exactly = 0) {
+            store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any())
+        }
         verify(exactly = 0) { configuration.confirmedPrimaryCurrency() }
         verify(exactly = 0) { grammarPreferences.gbnfGrammarEnabled }
         verify(exactly = 0) { grammarPreferences.strictSpanCoordinates }
@@ -130,7 +147,9 @@ class PipelineServiceTest {
         assertFalse(pipeline.hasVerifiedSavedSource(message()))
         assertEquals(PipelineService.ProcessingResult.AwaitingConfiguration, pipeline.processSingle(message()))
         coVerify(exactly = 1) { store.verifiedSavedSourceTransactionIds(any()) }
-        coVerify(exactly = 1) { store.admitForProcessing(any(), any()) }
+        coVerify(exactly = 1) {
+            store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any())
+        }
         verify(exactly = 1) { configuration.confirmedPrimaryCurrency() }
         assertNoNewExtraction()
     }
@@ -168,7 +187,16 @@ class PipelineServiceTest {
         val result = pipeline.processSingle(message(), lease)
 
         assertEquals(PipelineService.ProcessingResult.AwaitingConfiguration, result)
-        coVerify(exactly = 1) { store.admitForProcessing(any(), any()) }
+        coVerify(exactly = 1) {
+            store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any())
+        }
+        verify(exactly = 0) {
+            snapshotFactory.prepare(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any()
+            )
+        }
+        coVerify(exactly = 0) { snapshotFactory.persistPrepared(any()) }
         coVerify(exactly = 0) {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -192,7 +220,9 @@ class PipelineServiceTest {
 
         val skipped = assertIs<PipelineService.ProcessingResult.Skipped>(result)
         assertEquals(PipelineService.SkipReason.RETAINED_FOR_REVIEW, skipped.reason)
-        coVerify(exactly = 1) { store.admitForProcessing(any(), any()) }
+        coVerify(exactly = 1) {
+            store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any())
+        }
         coVerify(exactly = 1) {
             coordinator.processAdmitted(any(), snapshot, any(), lease, any())
         }
@@ -209,8 +239,8 @@ class PipelineServiceTest {
             SmsProcessingOutcome.RetainedForReview(snapshot.operationId, "review-id", emptyList())
 
         pipeline.processSingle(message(), lease, trigger = "manual")
-        coVerify(exactly = 1) {
-            snapshotFactory.create(
+        verify(exactly = 1) {
+            snapshotFactory.prepare(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), false, false
             )
@@ -223,12 +253,13 @@ class PipelineServiceTest {
             lease,
             trigger = "manual"
         )
-        coVerify(exactly = 1) {
-            snapshotFactory.create(
+        verify(exactly = 1) {
+            snapshotFactory.prepare(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any(), any(), true, true
             )
         }
+        coVerify(exactly = 2) { snapshotFactory.persistPrepared(any()) }
     }
 
     @Test
@@ -377,7 +408,7 @@ class PipelineServiceTest {
 
     @Test
     fun `settled replay ignores changed settings across manual historical and realtime entrypoints`() = runTest {
-        coEvery { store.admitForProcessing(any(), any()) } returns SmsProcessingAdmission.Existing(
+        coEvery { store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any()) } returns SmsProcessingAdmission.Existing(
             operation().copy(
                 state = "persisted",
                 settledAt = 2,
@@ -407,14 +438,14 @@ class PipelineServiceTest {
 
     @Test
     fun `busy and conflicting source identities never create snapshot or call coordinator`() = runTest {
-        coEvery { store.admitForProcessing(any(), any()) } returns
+        coEvery { store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any()) } returns
             SmsProcessingAdmission.Busy(snapshot.operationId)
         assertTrue(
             assertIs<PipelineService.ProcessingResult.Failure>(
                 pipeline.processSingle(message(), lease)
             ).retryable
         )
-        coEvery { store.admitForProcessing(any(), any()) } returns SmsProcessingAdmission.Conflict
+        coEvery { store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any()) } returns SmsProcessingAdmission.Conflict
         assertEquals(
             false,
             assertIs<PipelineService.ProcessingResult.Failure>(
@@ -426,7 +457,7 @@ class PipelineServiceTest {
 
     @Test
     fun `recovered ready and interrupted operations reuse their visible review without resnapshot`() = runTest {
-        coEvery { store.admitForProcessing(any(), any()) } returns SmsProcessingAdmission.Existing(
+        coEvery { store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any()) } returns SmsProcessingAdmission.Existing(
             operation().copy(state = "interrupted"),
             "existing-review"
         )
@@ -439,7 +470,7 @@ class PipelineServiceTest {
 
     @Test
     fun `none and owner rejected replay create no extraction or duplicate review`() = runTest {
-        coEvery { store.admitForProcessing(any(), any()) } returnsMany listOf(
+        coEvery { store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any()) } returnsMany listOf(
             SmsProcessingAdmission.Existing(
                 operation().copy(state = "discarded", settledAt = 2),
                 null
@@ -461,13 +492,33 @@ class PipelineServiceTest {
 
     @Test
     fun `owner confirmed transaction is reused without another model call`() = runTest {
-        coEvery { store.admitForProcessing(any(), any()) } returns
+        coEvery { store.admitForProcessingPrepared<PreparedSmsOperationSnapshot>(any(), any(), any()) } returns
             SmsProcessingAdmission.Saved(listOf("owner-confirmed-id"))
         assertEquals(
             PipelineService.ProcessingResult.Saved(listOf("owner-confirmed-id"), true),
             pipeline.processSingle(message())
         )
         assertNoNewExtraction()
+    }
+
+    @Test
+    fun `discoveryDisposition maps already saved tombstoned open review and process`() = runTest {
+        assertEquals(
+            PipelineService.DiscoverySourceDisposition.PROCESS,
+            pipeline.discoveryDisposition(message().copy(providerMessageId = null))
+        )
+        coVerify(exactly = 0) { store.discoverySourceDisposition(any()) }
+
+        coEvery { store.discoverySourceDisposition(any()) } returnsMany listOf(
+            SmsProcessingStore.DISPOSITION_ALREADY_SAVED,
+            SmsProcessingStore.DISPOSITION_TOMBSTONED,
+            SmsProcessingStore.DISPOSITION_OPEN_REVIEW,
+            SmsProcessingStore.DISPOSITION_PROCESS
+        )
+        assertEquals(PipelineService.DiscoverySourceDisposition.ALREADY_SAVED, pipeline.discoveryDisposition(message()))
+        assertEquals(PipelineService.DiscoverySourceDisposition.TOMBSTONED, pipeline.discoveryDisposition(message()))
+        assertEquals(PipelineService.DiscoverySourceDisposition.OPEN_REVIEW, pipeline.discoveryDisposition(message()))
+        assertEquals(PipelineService.DiscoverySourceDisposition.PROCESS, pipeline.discoveryDisposition(message()))
     }
 
     @Test
@@ -611,6 +662,20 @@ class PipelineServiceTest {
     }
 
     private fun assertNoNewExtraction() {
+        verify(exactly = 0) {
+            snapshotFactory.prepare(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any()
+            )
+        }
+        coVerify(exactly = 0) { snapshotFactory.persistPrepared(any()) }
+        verify(exactly = 0) {
+            snapshotFactory.prepare(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any()
+            )
+        }
+        coVerify(exactly = 0) { snapshotFactory.persistPrepared(any()) }
         coVerify(exactly = 0) {
             snapshotFactory.create(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),

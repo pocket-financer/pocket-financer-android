@@ -171,31 +171,6 @@ object SmsNotificationHelper {
         notifyIfPermitted(context, notificationId, builder.build())
     }
 
-    /**
-     * Post a notification indicating successful database sync.
-     */
-    fun showSuccessNotification(
-        context: Context,
-        candidateKey: String,
-        amount: Double
-    ) {
-        createNotificationChannel(context)
-        val notificationId = getNotificationId(candidateKey)
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("Transaction saved locally")
-            .setContentText(
-                "Saved a ₹${"%,.2f".format(amount)} transaction from this SMS."
-            )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setOngoing(false) // Can be swiped away now
-            .setAutoCancel(true)
-            .setContentIntent(getAppPendingIntent(context))
-
-        notifyIfPermitted(context, notificationId, builder.build())
-    }
-
     /** Replace the in-progress notification after coordinator-owned persistence. */
     fun showSuccessNotification(
         context: Context,

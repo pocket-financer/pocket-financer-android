@@ -57,7 +57,7 @@ class SmsProcessingJsonTest {
             duplicateStatus = "clear"
         )
         assertEquals("eligible", eligible.getString("result"))
-        assertEquals("persistence_eligible", eligible.getString("primary_reason"))
+        assertEquals("persistence_all_gates_passed", eligible.getString("primary_reason"))
     }
 
     @Test
@@ -161,7 +161,7 @@ class SmsProcessingJsonTest {
         assertEquals("persistence_atomic_write_failed", gate.getString("primary_reason"))
         val checks = gate.getJSONArray("checks")
         val lastCheck = checks.getJSONObject(checks.length() - 1)
-        assertEquals("atomic_transaction_write", lastCheck.getString("check"))
+        assertEquals("operation_integrity", lastCheck.getString("check"))
         assertEquals(false, lastCheck.getBoolean("passed"))
         assertEquals("persistence_atomic_write_failed", lastCheck.getString("reason_code"))
     }

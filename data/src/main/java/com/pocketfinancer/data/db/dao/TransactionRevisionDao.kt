@@ -46,4 +46,36 @@ interface TransactionRevisionDao {
         normalizedAliasHash: String,
         matchingScope: String
     ): List<AccountAliasEntity>
+
+    @Query(
+        "SELECT EXISTS(" +
+            "SELECT 1 FROM account_aliases " +
+            "WHERE accountId = :accountId AND normalizedAliasHash = :normalizedAliasHash " +
+            "AND matchingScope = :matchingScope AND confirmedByUser = 1)"
+    )
+    suspend fun hasConfirmedAlias(
+        accountId: String,
+        normalizedAliasHash: String,
+        matchingScope: String
+    ): Boolean
+
+    @Query(
+        """
+        DELETE FROM account_aliases
+        WHERE accountId = :oldAccountId
+          AND EXISTS (
+              SELECT 1 FROM account_aliases AS existing
+              WHERE existing.accountId = :newAccountId
+                AND existing.normalizedAliasHash = account_aliases.normalizedAliasHash
+                AND existing.matchingScope = account_aliases.matchingScope
+          )
+        """
+    )
+    suspend fun deleteDuplicateAliasesBeforeRepoint(
+        oldAccountId: String,
+        newAccountId: String
+    ): Int
+
+    @Query("UPDATE account_aliases SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointAccountAliases(oldAccountId: String, newAccountId: String): Int
 }

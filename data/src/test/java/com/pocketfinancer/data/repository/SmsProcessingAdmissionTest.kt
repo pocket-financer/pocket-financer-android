@@ -498,7 +498,7 @@ class SmsProcessingAdmissionTest {
         assertEquals(SmsProcessingStore.RETENTION_TOMBSTONED_EXCLUDED, storedExcluded.retentionState)
         assertEquals(otpSource.id, storedExcluded.id)
         assertEquals(otpSource.admittedAt, storedExcluded.admittedAt)
-        val meta = org.json.JSONObject(storedExcluded.sourceAlternateFingerprint!!)
+        val meta = org.json.JSONObject(storedExcluded.tombstoneMetadataJson!!)
         assertEquals(expectedOtpDigest, meta.getString("body_sha256"))
         assertEquals("prefilter_otp_verification", meta.getString("reason"))
         assertEquals(excludedAt, meta.getLong("tombstoned_at_epoch_ms"))
@@ -521,7 +521,7 @@ class SmsProcessingAdmissionTest {
         val storedNone = database.smsProcessingDao().getSource(promoSource.id)!!
         assertEquals("", storedNone.rawMessage)
         assertEquals(SmsProcessingStore.RETENTION_TOMBSTONED_NONE, storedNone.retentionState)
-        val noneMeta = org.json.JSONObject(storedNone.sourceAlternateFingerprint!!)
+        val noneMeta = org.json.JSONObject(storedNone.tombstoneMetadataJson!!)
         assertEquals(expectedPromoDigest, noneMeta.getString("body_sha256"))
         assertEquals("extractor_none", noneMeta.getString("reason"))
         assertEquals(noneAt, noneMeta.getLong("tombstoned_at_epoch_ms"))
@@ -639,6 +639,40 @@ class SmsProcessingAdmissionTest {
             ).windowDuplicateMatches
         )
     }
+
+    @Test
+    fun `admitForProcessingPrepared runs preparation outside transaction then persists and claims cleanly`(): Unit =
+        runBlocking {
+            val incoming = source("prepared-provider")
+            var inTxDuringPrepare = true
+            val admission = store.admitForProcessingPrepared(
+                source = incoming,
+                prepareOutsideTransaction = { saved ->
+                    inTxDuringPrepare = database.inTransaction()
+                    assertEquals(incoming.id, saved.id)
+                    assertEquals(0, count("sms_processing_operations"))
+                    operation(saved.id)
+                },
+                createOperation = { _, op ->
+                    assertTrue(database.inTransaction())
+                    store.createOperation(op)
+                    op.id
+                }
+            )
+            kotlin.test.assertFalse(inTxDuringPrepare)
+            val claimed = assertIs<SmsProcessingAdmission.Claimed>(admission)
+            assertEquals("ready", claimed.operation.state)
+            assertEquals("claimed", database.smsProcessingDao().getOperation(claimed.operation.id)?.state)
+            assertEquals(1, count("sms_processing_operations"))
+            assertEquals(0, count("sms_review_cases"))
+            assertIs<SmsProcessingAdmission.Busy>(
+                store.admitForProcessingPrepared(
+                    source = incoming,
+                    prepareOutsideTransaction = { error("Busy replay must not prepare") },
+                    createOperation = { _, _ -> error("Busy replay must not create") }
+                )
+            )
+        }
 
     private fun ledgerTransaction(source: AdmittedSmsSourceEntity) = TransactionEntity(
         id = "invented-legacy-transaction", amount = 10.0, merchant = "Invented shop", date = SOURCE_TIME,

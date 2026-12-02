@@ -177,7 +177,7 @@ object SmsExtractorNormalizer {
             )
             else -> return false
         }
-        val normalized = frozenCaseFold(Normalizer.normalize(text, Normalizer.Form.NFKC))
+        val normalized = normalizeText(text)
         return terms.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(normalized) }
     }
 
@@ -192,16 +192,14 @@ object SmsExtractorNormalizer {
         val realCodes = Regex("\\b[A-Za-z]{3}\\b")
             .findAll(normalized)
             .map { it.value.uppercase(Locale.ROOT) }
-            .filter { it in CurrencyProfileRegistry.scales }
+            .filter { it in CurrencyProfileRegistry.currentCodes }
             .toSet()
         if (realCodes.isNotEmpty() && realCodes != setOf(currency)) {
             fail("extractor_currency_invalid")
         }
         val markerCurrencies = enabledProfiles
             .flatMap { PROFILE_MARKERS.getValue(it).entries }
-            .filter { (_, markers) ->
-                markers.any { marker -> marker.lowercase(Locale.ROOT) in normalized }
-            }
+            .filter { (_, matcher) -> matcher(normalized) }
             .map { it.key }
             .toSet()
         if (markerCurrencies.isNotEmpty() && markerCurrencies != setOf(currency)) {
@@ -219,13 +217,14 @@ object SmsExtractorNormalizer {
     private fun fail(reason: String): Nothing = throw SmsExtractorValidationException(reason)
 
     private val SUPPORTED_PROFILES = setOf("core-en", "india")
-    private val PROFILE_MARKERS = mapOf(
+    private val INDIA_WORD_MARKER = Regex("(?<![a-z])(?:rs\\.?|inr)(?![a-z])")
+    private val PROFILE_MARKERS: Map<String, Map<String, (String) -> Boolean>> = mapOf(
         "core-en" to mapOf(
-            "EUR" to listOf("€"),
-            "GBP" to listOf("£")
+            "EUR" to { text -> "€" in text },
+            "GBP" to { text -> "£" in text }
         ),
         "india" to mapOf(
-            "INR" to listOf("₹", "Rs", "Rs.", "INR")
+            "INR" to { text -> "₹" in text || INDIA_WORD_MARKER.containsMatchIn(text) }
         )
     )
 }
