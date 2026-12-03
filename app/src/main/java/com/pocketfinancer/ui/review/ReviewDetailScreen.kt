@@ -2,6 +2,7 @@ package com.pocketfinancer.ui.review
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -38,9 +39,11 @@ fun ReviewDetailScreen(
     LaunchedEffect(reviewCaseId) { viewModel.loadDetails(reviewCaseId) }
     LaunchedEffect(state.actionCompleted) { if (state.actionCompleted) onFinished() }
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 title = { Text("Review saved alert") },
+                windowInsets = WindowInsets(0, 0, 0, 0),
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
                         Icon(

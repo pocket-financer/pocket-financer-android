@@ -26,13 +26,15 @@ object SmsPrefilter {
         val traceReasonCode: String get() = "prefilter_$reason"
     }
 
+    // Android ART (ICU4C) throws IllegalArgumentException for Pattern.UNICODE_CHARACTER_CLASS.
+    // Use UNICODE_CASE with explicit Unicode classes (\p{Nd}, \p{L}, \p{Z}) so JVM and ART match identically.
     private fun unicodeRegex(pattern: String): Regex =
         Pattern.compile(
-            pattern,
-            Pattern.CASE_INSENSITIVE or Pattern.DOTALL or Pattern.UNICODE_CHARACTER_CLASS
+            pattern.replace("""\s""", """[\s\p{Z}]"""),
+            Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE or Pattern.DOTALL
         ).toRegex()
 
-    private val HAS_DIGIT = Pattern.compile("""\d""", Pattern.UNICODE_CHARACTER_CLASS).toRegex()
+    private val HAS_DIGIT = Pattern.compile("""\p{Nd}""").toRegex()
 
     private val FUTURE_OR_CONDITIONAL = unicodeRegex(
         """(?:\b(?:once\s+approved|on\s+approving\s+the\s+request)\b[^.!?\n]*|\b(?:will|shall|may|might|would|should|scheduled\s+to|set\s+to|about\s+to|going\s+to|yet\s+to|not(?:\s+been)?)\s+(?:be\s+)?(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|charged|paid|purchased)\b)"""
@@ -66,8 +68,10 @@ object SmsPrefilter {
     private const val OTP_KEYWORD =
         """\b(?:otp|one[- ]time[- ]password|verification\s+code|security\s+code|login\s+code|auth(?:entication)?\s+code)\b"""
 
+    private const val OTP_DIGITS = """(?<![\p{L}\p{Nd}_])\p{Nd}{4,8}(?![\p{L}\p{Nd}_])"""
+
     private val OTP_VERIFICATION = unicodeRegex(
-        """(?:${OTP_KEYWORD}${OTP_SAME_SENTENCE_160}(?:\b(?:is|for)\b|:)${OTP_SAME_SENTENCE_80}\b\d{4,8}\b|${OTP_KEYWORD}${OTP_SAME_SENTENCE_80}\b\d{4,8}\b${OTP_SAME_SENTENCE_80}(?:\b(?:is|for)\b|:)|\b\d{4,8}\b\s+is\s+(?:(?:your|the)\s+)?(?:otp|one[- ]time[- ]password|verification\s+code|security\s+code|secret\s+code|pin|mpin)\b|\botp\s*(?:is|:|-)\s*\d{4,8}\b|\buse\s+(?:otp\s*)?\d{4,8}\s+(?:as|to)\b)"""
+        """(?:${OTP_KEYWORD}${OTP_SAME_SENTENCE_160}(?:\b(?:is|for)\b|:)${OTP_SAME_SENTENCE_80}${OTP_DIGITS}|${OTP_KEYWORD}${OTP_SAME_SENTENCE_80}${OTP_DIGITS}${OTP_SAME_SENTENCE_80}(?:\b(?:is|for)\b|:)|${OTP_DIGITS}\s+is\s+(?:(?:your|the)\s+)?(?:otp|one[- ]time[- ]password|verification\s+code|security\s+code|secret\s+code|pin|mpin)\b|\botp\s*(?:is|:|-)\s*${OTP_DIGITS}|\buse\s+(?:otp\s*)?\p{Nd}{4,8}\s+(?:as|to)\b)"""
     )
 
     private val TELECOM_NOTICE = unicodeRegex(

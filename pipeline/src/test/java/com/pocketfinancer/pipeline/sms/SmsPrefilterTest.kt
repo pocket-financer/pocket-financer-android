@@ -66,7 +66,9 @@ class SmsPrefilterTest {
             "Paid INR 300.00 via UPI at CAFE.",
             "Purchased item for EUR 19.99 using Card XX4321.",
             "Verification code is required for login. Never share it with anyone for 1000 reasons. A/c XX1234 debited Rs 50.",
-            "A/c XX1234 debited ₹५०० at SHOP."
+            "A/c XX1234 debited ₹५०० at SHOP.",
+            "₹५०० debited from A/c at SHOP.",
+            "INR\u00A0500.00 debited from A/c XX1234 at SHOP."
         ).forEach { body ->
             val actual = SmsPrefilter.evaluate(body)
             assertEquals(SmsPrefilter.Decision.PASS, actual.decision, "Expected pass for: $body (got ${actual.reason})")
@@ -75,7 +77,8 @@ class SmsPrefilterTest {
         listOf(
             "Play Dream11 today and win Rs 5000 bonus!",
             "Audit 2026 euro summary for 500 dollars.",
-            "1000 users and 250 orders pending approval."
+            "1000 users and 250 orders pending approval.",
+            "Your OTP is ५५१२९०. Do not share it."
         ).forEach { body ->
             val actual = SmsPrefilter.evaluate(body)
             assertEquals(SmsPrefilter.Decision.EXCLUDE, actual.decision, "Expected exclude for: $body (got ${actual.reason})")
