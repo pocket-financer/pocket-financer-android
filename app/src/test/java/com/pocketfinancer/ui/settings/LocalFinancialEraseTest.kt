@@ -1,5 +1,6 @@
 package com.pocketfinancer.ui.settings
 
+import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.inference.SlmModelStorage
 import com.pocketfinancer.pipeline.SmsWorkAdmissionPause
@@ -101,6 +102,7 @@ class LocalFinancialEraseTest {
             .beginLocalFinancialErase(nextRunGeneration = 5L)
         val restartedStore = SetupImportStore(fake.preferences, hasSmsPermissions = true)
         val repository = mockk<TransactionRepository>()
+        val processingConfiguration = mockk<ProcessingConfigurationRepository>()
         val storage = mockk<SlmModelStorage>()
         val workController = mockk<SmsWorkController>()
         val admissionPause = mockk<SmsWorkAdmissionPause>()
@@ -109,6 +111,7 @@ class LocalFinancialEraseTest {
         every { workController.pauseAdmissions() } returns admissionPause
         coEvery { admissionPause.cancelPending() } coAnswers { actions += "cancel work" }
         coEvery { repository.clearDatabase() } coAnswers { actions += "clear database" }
+        every { processingConfiguration.clear() } answers { actions += "clear processing config" }
         coEvery { admissionPause.release() } coAnswers {
             assertFalse(restartedStore.isLocalFinancialErasePending())
             actions += "release admission"
@@ -119,6 +122,7 @@ class LocalFinancialEraseTest {
         val recovery = LocalFinancialEraseRecovery(
             setupImportStore = restartedStore,
             transactionRepository = repository,
+            processingConfigurationRepository = processingConfiguration,
             modelStorage = storage,
             smsWorkController = workController,
             cancelFinancialNotifications = { actions += "cancel notifications" }
@@ -129,7 +133,13 @@ class LocalFinancialEraseTest {
         assertTrue(result.recovered)
         assertNull(result.cleanupFailure)
         assertEquals(
-            listOf("cancel work", "clear database", "cancel notifications", "release admission"),
+            listOf(
+                "cancel work",
+                "clear database",
+                "clear processing config",
+                "cancel notifications",
+                "release admission"
+            ),
             actions
         )
         assertFalse(restartedStore.isLocalFinancialErasePending())
@@ -145,6 +155,7 @@ class LocalFinancialEraseTest {
         val store = SetupImportStore(fake.preferences, hasSmsPermissions = true)
         store.beginLocalFinancialErase(nextRunGeneration = 1L)
         val repository = mockk<TransactionRepository>()
+        val processingConfiguration = mockk<ProcessingConfigurationRepository>(relaxed = true)
         val storage = mockk<SlmModelStorage>()
         val workController = mockk<SmsWorkController>()
         val admissionPause = mockk<SmsWorkAdmissionPause>()
@@ -160,6 +171,7 @@ class LocalFinancialEraseTest {
         val recovery = LocalFinancialEraseRecovery(
             setupImportStore = store,
             transactionRepository = repository,
+            processingConfigurationRepository = processingConfiguration,
             modelStorage = storage,
             smsWorkController = workController,
             cancelFinancialNotifications = { notificationsCancelled = true }
@@ -182,11 +194,13 @@ class LocalFinancialEraseTest {
     fun `startup recovery is a no-op without durable marker`() = runTest {
         val store = SetupImportStore(FakeSharedPreferences().preferences, hasSmsPermissions = true)
         val repository = mockk<TransactionRepository>(relaxed = true)
+        val processingConfiguration = mockk<ProcessingConfigurationRepository>(relaxed = true)
         val storage = mockk<SlmModelStorage>(relaxed = true)
         val workController = mockk<SmsWorkController>(relaxed = true)
         val recovery = LocalFinancialEraseRecovery(
             setupImportStore = store,
             transactionRepository = repository,
+            processingConfigurationRepository = processingConfiguration,
             modelStorage = storage,
             smsWorkController = workController,
             cancelFinancialNotifications = {}

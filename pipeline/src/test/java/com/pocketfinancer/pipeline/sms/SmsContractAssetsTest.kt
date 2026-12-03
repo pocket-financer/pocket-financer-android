@@ -115,6 +115,8 @@ class SmsContractAssetsTest {
         assertNull(CurrencyProfileRegistry.parse("-10.00", "INR", "explicit_code"))
         assertNull(CurrencyProfileRegistry.parse("100.00", "ZZZ", "explicit_code"))
         assertNull(CurrencyProfileRegistry.parse("999999999999999999999", "INR", "explicit_code"))
+        assertEquals(178, CurrencyProfileRegistry.currentCodes.size)
+        assertTrue(listOf("THB", "MYR", "CHF", "BHD", "JPY", "INR", "USD").all { it in CurrencyProfileRegistry.currentCodes })
     }
 
     @Test

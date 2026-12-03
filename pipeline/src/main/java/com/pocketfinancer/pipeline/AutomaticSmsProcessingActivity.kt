@@ -277,11 +277,11 @@ internal class AutomaticSmsProcessingSession(
                 val detail = when (event.stage) {
                     "analysis" -> "Analyzing grounded evidence."
                     "triage" -> "Checking deterministic transaction state."
-                    "selector_execution" -> "Selecting supplied candidate IDs on device."
-                    "selector_validation" -> "Validating the grounded selector output."
+                    "selector_execution" -> "Extracting transaction fields on device."
+                    "selector_validation" -> "Validating extracted transaction fields."
                     "reconstruction" -> "Reconstructing verified transaction fields."
                     "persistence_gate" -> "Checking whether ledger storage is allowed."
-                    "settlement" -> "Saving the result for review."
+                    "settlement" -> "Finalizing transaction outcome."
                     else -> activity.detail
                 }
                 activity = activity.copy(stage = nextStage, detail = detail)
@@ -320,7 +320,7 @@ internal class AutomaticSmsProcessingSession(
                         .take(MAX_AUTOMATIC_MODEL_NAME_CHARS),
                     grammarEnabled = event.grammarEnabled,
                     answerTokenBudget = event.answerTokenBudget,
-                    detail = "Selecting grounded candidates on device."
+                    detail = "Extracting transaction fields on device."
                 )
                 publishSnapshot(force = true)
             }

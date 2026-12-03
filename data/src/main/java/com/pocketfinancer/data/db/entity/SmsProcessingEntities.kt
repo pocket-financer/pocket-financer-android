@@ -27,7 +27,8 @@ data class AdmittedSmsSourceEntity(
     val admissionReceiptId: String,
     val admittedAt: Long,
     val retentionState: String,
-    val deletionEpoch: Long = 0
+    val deletionEpoch: Long = 0,
+    val tombstoneMetadataJson: String? = null
 )
 
 @Entity(

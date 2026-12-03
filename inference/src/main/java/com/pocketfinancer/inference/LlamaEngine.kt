@@ -81,23 +81,12 @@ internal class LlamaEngine(
                 return SlmExtractionResult.Stopped(spec)
             }
 
-            val prepared = prepareSessionPrefix(
-                handle = handle,
-                operationId = operationId,
-                spec = spec,
-                prompt = renderedPrompt,
-                staticPrefix = request.staticPrefix
-            )
-            if (wasStopped(handle, operationId)) {
-                return SlmExtractionResult.Stopped(spec)
-            }
-
             inferDirect(
                 handle = handle,
                 operationId = operationId,
                 spec = spec,
                 request = request,
-                prepared = prepared
+                prompt = renderedPrompt
             )
         } catch (failure: Throwable) {
             if (wasStopped(handle, operationId)) {
@@ -141,17 +130,17 @@ internal class LlamaEngine(
         operationId: Long,
         spec: SlmModelSpec,
         request: SlmExtractionRequest,
-        prepared: PreparedPrompt
+        prompt: String
     ): SlmExtractionResult {
         val answer = nativeCompletion(
             handle = handle,
             operationId = operationId,
-            prompt = prepared.remainingPrompt,
+            prompt = prompt,
             grammar = request.grammar,
             nPredict = request.answerTokens,
             temperature = 0.0f,
             stop = null,
-            keepCache = prepared.keepCache,
+            keepCache = false,
             callback = request.jsonCallback,
             requireJsonObjectStart = true
         )
@@ -159,8 +148,7 @@ internal class LlamaEngine(
             handle = handle,
             operationId = operationId,
             spec = spec,
-            answer = answer,
-            cache = prepared.diagnostics
+            answer = answer
         )
     }
 
@@ -168,8 +156,7 @@ internal class LlamaEngine(
         handle: Long,
         operationId: Long,
         spec: SlmModelSpec,
-        answer: String,
-        cache: SlmCacheDiagnostics
+        answer: String
     ): SlmExtractionResult {
         if (wasStopped(handle, operationId)) {
             return SlmExtractionResult.Stopped(spec)
@@ -181,105 +168,10 @@ internal class LlamaEngine(
         val perf = getPerformanceData(handle, operationId)
         val trimmed = answer.trim()
         return if (trimmed == "null") {
-            SlmExtractionResult.Null(spec, perf, cache)
+            SlmExtractionResult.Null(spec, perf, SlmCacheDiagnostics())
         } else {
-            SlmExtractionResult.Success(trimmed, perf, spec, cache)
+            SlmExtractionResult.Success(trimmed, perf, spec, SlmCacheDiagnostics())
         }
-    }
-
-    /**
-     * Tokenization, session load/prefill/save, and stale-session cleanup all
-     * occur inside the same request-scoped native operation as completion.
-     */
-    private fun prepareSessionPrefix(
-        handle: Long,
-        operationId: Long,
-        spec: SlmModelSpec,
-        prompt: String,
-        staticPrefix: String?
-    ): PreparedPrompt {
-        if (staticPrefix == null) {
-            return PreparedPrompt(prompt, keepCache = false)
-        }
-        val splitIndex = prompt.indexOf(staticPrefix)
-        if (splitIndex < 0) {
-            return PreparedPrompt(prompt, keepCache = false)
-        }
-
-        val prefix = prompt.substring(0, splitIndex + staticPrefix.length)
-        val suffix = prompt.substring(splitIndex + staticPrefix.length)
-        val prefixHash = storage.sha256(prefix)
-        val sessionFile = storage.sessionFile(spec, prefixHash)
-        val prefixTokens = nativeTokenize(
-            handle,
-            operationId,
-            prefix,
-            true
-        ) ?: return PreparedPrompt(
-            remainingPrompt = prompt,
-            keepCache = false,
-            diagnostics = SlmCacheDiagnostics(attempted = true)
-        )
-
-        if (wasStopped(handle, operationId)) {
-            return PreparedPrompt(
-                remainingPrompt = prompt,
-                keepCache = false,
-                diagnostics = SlmCacheDiagnostics(
-                    attempted = true,
-                    sessionFile = sessionFile.absolutePath,
-                    prefixTokens = prefixTokens.size
-                )
-            )
-        }
-
-        var cacheHit = false
-        if (sessionFile.exists()) {
-            val loadedTokenIds = IntArray(prefixTokens.size)
-            val loadedTokens = nativeLoadSession(
-                handle,
-                operationId,
-                sessionFile.absolutePath,
-                loadedTokenIds
-            )
-            cacheHit = loadedTokens == prefixTokens.size &&
-                loadedTokenIds.contentEquals(prefixTokens)
-        }
-
-        if (!cacheHit && !wasStopped(handle, operationId)) {
-            nativeCompletion(
-                handle = handle,
-                operationId = operationId,
-                prompt = prefix,
-                grammar = null,
-                nPredict = 0,
-                temperature = 0.0f,
-                stop = null,
-                keepCache = false,
-                callback = null,
-                requireJsonObjectStart = false
-            )
-            if (!wasStopped(handle, operationId)) {
-                storage.deleteStaleSessions(spec, prefixHash)
-                nativeSaveSession(
-                    handle,
-                    operationId,
-                    sessionFile.absolutePath,
-                    prefixTokens
-                )
-            }
-        }
-
-        return PreparedPrompt(
-            remainingPrompt = suffix,
-            keepCache = true,
-            diagnostics = SlmCacheDiagnostics(
-                attempted = true,
-                hit = cacheHit,
-                sessionFile = sessionFile.absolutePath,
-                prefixTokens = prefixTokens.size
-            )
-        )
     }
 
     private fun applyChatTemplate(
@@ -333,28 +225,7 @@ internal class LlamaEngine(
 
     fun getModelStorageDir(): File = storage.modelDirectory
 
-    fun getSessionFile(hash: String): File =
-        storage.sessionFile(
-            loadedSpec?.let { File(it.modelPath).name } ?: MODEL_FILENAME,
-            hash
-        )
-
-    fun deleteStaleSessions(activeHash: String?) {
-        storage.deleteStaleSessions(
-            loadedSpec?.let { File(it.modelPath).name } ?: MODEL_FILENAME,
-            activeHash
-        )
-    }
-
-    private data class PreparedPrompt(
-        val remainingPrompt: String,
-        val keepCache: Boolean,
-        val diagnostics: SlmCacheDiagnostics = SlmCacheDiagnostics()
-    )
-
     companion object {
-        const val MODEL_FILENAME = "qwen3-1.7b-Q8_0.gguf"
-
         init {
             try {
                 System.loadLibrary("pocketfinancer_llm")
@@ -410,18 +281,4 @@ internal class LlamaEngine(
         text: String,
         addSpecial: Boolean
     ): IntArray?
-
-    private external fun nativeSaveSession(
-        handle: Long,
-        operationId: Long,
-        path: String,
-        tokens: IntArray
-    ): Boolean
-
-    private external fun nativeLoadSession(
-        handle: Long,
-        operationId: Long,
-        path: String,
-        tokensOut: IntArray
-    ): Int
 }

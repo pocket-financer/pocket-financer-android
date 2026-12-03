@@ -54,7 +54,7 @@ object SmsContractAssets {
     const val PROFILE_INDIA_PATH = "profiles/india.json"
 
     const val MANIFEST_SHA256 =
-        "af8bd0b2b937f12b8cb785c9b51d07e7c178193d9a9c7200d8245113620dddf5"
+        "a09e433d94bfc4b3f431295d44972104ea79726ced5a6b997c3d367c12b4910c"
     const val EXPECTED_MANIFEST_ARTIFACT_COUNT = 19
     const val EXPECTED_ANDROID_ARTIFACT_COUNT = 17
 
@@ -83,7 +83,7 @@ object SmsContractAssets {
         "prompts/sms-extractor.txt" to
             "2903d1b1a31327f7980322d4825820723af6fc1964b6b95f395cc9f258ae4dbc",
         "schemas/processing-config.schema.json" to
-            "80eaf5d5d76570dfb46c4bc4455c40c7181891adcdb9d386c5c62864a091de1b",
+            "ef8b8293b1d13d2992498ab023d642d0a1e35f0da9a6e0542fa722d5a7e2da79",
         "schemas/processing-result.schema.json" to
             "0768bcb68dbae58e25d726467b108f6ba1f06267e1efbbc0fe37bff1b5dbf369",
         "schemas/processing-trace.schema.json" to

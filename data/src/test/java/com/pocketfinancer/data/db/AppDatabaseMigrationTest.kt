@@ -53,7 +53,7 @@ class AppDatabaseMigrationTest {
 
         val migrated = migrationHelper.runMigrationsAndValidate(
             V1_DATABASE_NAME,
-            8,
+            9,
             true,
             AppDatabase.MIGRATION_1_2,
             AppDatabase.MIGRATION_2_3,
@@ -61,7 +61,8 @@ class AppDatabaseMigrationTest {
             AppDatabase.MIGRATION_4_5,
             AppDatabase.MIGRATION_5_6,
             AppDatabase.MIGRATION_6_7,
-            AppDatabase.MIGRATION_7_8
+            AppDatabase.MIGRATION_7_8,
+            AppDatabase.MIGRATION_8_9
         )
 
         migrated.query(
@@ -185,7 +186,8 @@ class AppDatabaseMigrationTest {
             .allowMainThreadQueries()
             .addMigrations(
                 AppDatabase.MIGRATION_6_7,
-                AppDatabase.MIGRATION_7_8
+                AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9
             )
             .build()
         try {
@@ -446,6 +448,100 @@ class AppDatabaseMigrationTest {
         migrated.close()
     }
 
+    @Test
+    fun `v8 to v9 migrates tombstone metadata cleans unstarted v1 rows and backfills null sourceEventId`() {
+        val dbV8 = migrationHelper.createDatabase(V8_DATABASE_NAME, 8)
+        dbV8.execSQL(
+            """
+            INSERT INTO accounts (id, name, bank, type, createdAt, updatedAt)
+            VALUES ('acct-8', 'A/c XX1234', 'Bank', 'manual', 100, 100)
+            """.trimIndent()
+        )
+        dbV8.execSQL(
+            """
+            INSERT INTO transactions (
+                id, amount, merchant, date, type, accountId, rawMessage, sender,
+                isEdited, createdAt, updatedAt, sourceConnector, sourceMessageId, sourceFingerprint
+            ) VALUES (
+                'tx-null-event', 100.0, 'Shop', 1000, 'debit', 'acct-8', 'Rs 100 debited', 'AX',
+                0, 100, 100, 'android_sms', 'provider:m1', 'fp-1'
+            )
+            """.trimIndent()
+        )
+        val tombstoneJson = """{"body_sha256":"${"a".repeat(64)}","reason":"prefilter_otp","tombstoned_at_epoch_ms":100}"""
+        dbV8.execSQL(
+            """
+            INSERT INTO sms_admitted_sources (
+                id, sourceConnector, sourceMessageId, sourceProviderMessageId,
+                sourceFingerprint, sourceAlternateFingerprint, sender, rawMessage,
+                sourceTimestamp, messageType, origin, admissionReceiptId, admittedAt,
+                retentionState, deletionEpoch
+            ) VALUES (
+                'src-tomb', 'android_sms', 'provider:t1', 't1',
+                'fp-t1', ?, '', '', 1000, 1, 'realtime', 'rec-1', 100,
+                'tombstoned_excluded', 0
+            )
+            """.trimIndent(),
+            arrayOf(tombstoneJson)
+        )
+        dbV8.execSQL(
+            """
+            INSERT INTO sms_admitted_sources (
+                id, sourceConnector, sourceMessageId, sourceProviderMessageId,
+                sourceFingerprint, sourceAlternateFingerprint, sender, rawMessage,
+                sourceTimestamp, messageType, origin, admissionReceiptId, admittedAt,
+                retentionState, deletionEpoch
+            ) VALUES (
+                'src-v1', 'android_sms', 'provider:v1', 'v1',
+                'fp-v1', 'alt-v1', 'AX', 'Rs 50 debited', 1000, 1, 'realtime', 'rec-2', 100,
+                'admitted', 0
+            )
+            """.trimIndent()
+        )
+        dbV8.execSQL(
+            """
+            INSERT INTO sms_processing_operations (
+                id, sourceId, parentOperationId, stableEventId, trigger, configurationJson,
+                configurationHash, contractReleaseId, state, transitionSequence, ownerToken,
+                ownerGeneration, claimExpiresAt, createdAt, updatedAt, settledAt,
+                settlementReceiptJson, deletionEpoch
+            ) VALUES (
+                'op-v1', 'src-v1', NULL, 'ev-v1', 'realtime', '{}', '${"b".repeat(64)}',
+                'native-integration-v1', 'awaiting_configuration', 0, NULL, 0, NULL,
+                100, 100, NULL, NULL, 0
+            )
+            """.trimIndent()
+        )
+        dbV8.close()
+
+        val migrated = migrationHelper.runMigrationsAndValidate(
+            V8_DATABASE_NAME,
+            9,
+            true,
+            AppDatabase.MIGRATION_8_9
+        )
+        migrated.query("SELECT sourceEventId FROM transactions WHERE id = 'tx-null-event'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("legacy", it.getString(0))
+        }
+        migrated.query(
+            "SELECT sourceAlternateFingerprint, tombstoneMetadataJson FROM sms_admitted_sources WHERE id = 'src-tomb'"
+        ).use {
+            assertTrue(it.moveToFirst())
+            assertTrue(it.isNull(0))
+            assertEquals(tombstoneJson, it.getString(1))
+        }
+        migrated.query("SELECT COUNT(*) FROM sms_processing_operations WHERE id = 'op-v1'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(0, it.getInt(0))
+        }
+        migrated.query("SELECT retentionState FROM sms_admitted_sources WHERE id = 'src-v1'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("admitted", it.getString(0))
+        }
+        migrated.close()
+    }
+
     private fun androidx.sqlite.db.SupportSQLiteDatabase.insertV3Transaction(
         id: String,
         rawMessage: String,
@@ -582,11 +678,12 @@ class AppDatabaseMigrationTest {
     }
 
     private companion object {
-        const val V1_DATABASE_NAME = "migration-v1-v8"
+        const val V1_DATABASE_NAME = "migration-v1-v9"
         const val V3_DATABASE_NAME = "migration-v3-v6"
         const val V4_DATABASE_NAME = "migration-v4-v6"
         const val V6_DATABASE_NAME = "migration-v6-v7"
         const val V7_DATABASE_NAME = "migration-v7-v8"
+        const val V8_DATABASE_NAME = "migration-v8-v9"
         const val TEST_SENDER = "AX-HDFCBK"
         const val DUPLICATE_BODY = "Rs 500 debited at Merchant"
         const val SENT_AT = 1_200_000L

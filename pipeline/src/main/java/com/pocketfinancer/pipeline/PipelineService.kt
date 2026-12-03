@@ -14,6 +14,7 @@ import com.pocketfinancer.inference.SlmPerformanceData
 import com.pocketfinancer.sms.SmsReader
 import com.pocketfinancer.pipeline.sms.AdmittedMessageRef
 import com.pocketfinancer.pipeline.sms.DefaultSmsProcessingCoordinator
+import com.pocketfinancer.pipeline.sms.PreparedSmsOperationSnapshot
 import com.pocketfinancer.pipeline.sms.SmsContractAssets
 import com.pocketfinancer.pipeline.sms.SmsModelIdentity
 import com.pocketfinancer.pipeline.sms.SmsOperationSnapshot
@@ -196,6 +197,13 @@ class PipelineService @Inject constructor(
         )
     }
 
+    enum class DiscoverySourceDisposition {
+        PROCESS,
+        ALREADY_SAVED,
+        TOMBSTONED,
+        OPEN_REVIEW
+    }
+
     /**
      * Discovery may skip only a verified, provider-identified saved source.
      * This does not capture settings, mutate provenance or settle queued work.
@@ -206,6 +214,22 @@ class PipelineService @Inject constructor(
         return smsProcessingStore.verifiedSavedSourceTransactionIds(
             sourceForAdmission(sms, "discovery", System.currentTimeMillis())
         ).isNotEmpty()
+    }
+
+    suspend fun discoveryDisposition(sms: SmsReader.SmsMessage): DiscoverySourceDisposition {
+        if (sms.sourceIdentity.providerMessageId == null) {
+            return DiscoverySourceDisposition.PROCESS
+        }
+        return when (
+            smsProcessingStore.discoverySourceDisposition(
+                sourceForAdmission(sms, "discovery", System.currentTimeMillis())
+            )
+        ) {
+            SmsProcessingStore.DISPOSITION_ALREADY_SAVED -> DiscoverySourceDisposition.ALREADY_SAVED
+            SmsProcessingStore.DISPOSITION_TOMBSTONED -> DiscoverySourceDisposition.TOMBSTONED
+            SmsProcessingStore.DISPOSITION_OPEN_REVIEW -> DiscoverySourceDisposition.OPEN_REVIEW
+            else -> DiscoverySourceDisposition.PROCESS
+        }
     }
 
     suspend fun retryReview(reviewCaseId: String, configurationMode: String): ProcessingResult = try {
@@ -302,36 +326,40 @@ class PipelineService @Inject constructor(
         require(trigger != "retry") { "Extraction retry requires an existing Review parent" }
         val now = System.currentTimeMillis()
         var createdSnapshot: SmsOperationSnapshot? = null
-        val admission = store.admitForProcessing(
-            sourceForAdmission(sms, trigger, now, admittedSourceId)
-        ) { storedSource ->
-            val currency = configurationRepository.confirmedPrimaryCurrency()
-                ?: return@admitForProcessing null
-            val snapshot = snapshotFactory.create(
-                source = AdmittedMessageRef(
-                    storedSource.id, storedSource.admissionReceiptId,
-                    SmsProcessingStore.sha256(storedSource.rawMessage)
-                ),
-                trigger = trigger,
-                primaryCurrency = currency,
-                enabledProfiles = configurationRepository.enabledProfiles(currency),
-                receivedTimestampEpochMs = storedSource.sourceTimestamp ?: storedSource.admittedAt,
-                receivedTimestampProvenance = if (storedSource.sourceTimestamp == null) {
-                    "platform_received"
-                } else "acquisition_supplied_message_time",
-                admissionTimestampEpochMs = storedSource.admittedAt,
-                modelIdentity = lease?.let(smsProcessingCoordinator::modelIdentityForLease)
-                    ?: smsProcessingCoordinator.currentModelIdentity(),
-                runtimeVersion = "llama.cpp-jni",
-                deviceCohort = android.os.Build.MODEL?.takeIf { it.isNotBlank() }
-                    ?: "android-device",
-                now = now,
-                grammarEnabled = slmProcessingPreferences.gbnfGrammarEnabled.value,
-                strictSpanCoordinates = slmProcessingPreferences.strictSpanCoordinates.value
-            )
-            createdSnapshot = snapshot
-            snapshot.operationId
-        }
+        val admission = store.admitForProcessingPrepared(
+            source = sourceForAdmission(sms, trigger, now, admittedSourceId),
+            prepareOutsideTransaction = { storedSource ->
+                val currency = configurationRepository.confirmedPrimaryCurrency()
+                    ?: return@admitForProcessingPrepared null
+                val prepared = snapshotFactory.prepare(
+                    source = AdmittedMessageRef(
+                        storedSource.id, storedSource.admissionReceiptId,
+                        SmsProcessingStore.sha256(storedSource.rawMessage)
+                    ),
+                    trigger = trigger,
+                    primaryCurrency = currency,
+                    enabledProfiles = configurationRepository.enabledProfiles(currency),
+                    receivedTimestampEpochMs = storedSource.sourceTimestamp ?: storedSource.admittedAt,
+                    receivedTimestampProvenance = if (storedSource.sourceTimestamp == null) {
+                        "platform_received"
+                    } else "acquisition_supplied_message_time",
+                    admissionTimestampEpochMs = storedSource.admittedAt,
+                    modelIdentity = lease?.let(smsProcessingCoordinator::modelIdentityForLease)
+                        ?: smsProcessingCoordinator.currentModelIdentity(),
+                    runtimeVersion = "llama.cpp-jni",
+                    deviceCohort = android.os.Build.MODEL?.takeIf { it.isNotBlank() }
+                        ?: "android-device",
+                    now = now,
+                    grammarEnabled = slmProcessingPreferences.gbnfGrammarEnabled.value,
+                    strictSpanCoordinates = slmProcessingPreferences.strictSpanCoordinates.value
+                )
+                createdSnapshot = prepared.snapshot
+                prepared
+            },
+            createOperation = { _, prepared ->
+                snapshotFactory.persistPrepared(prepared).operationId
+            }
+        )
         if (admission !is SmsProcessingAdmission.Claimed) {
             return existingAdmissionResult(admission).also(::publishResult)
         }

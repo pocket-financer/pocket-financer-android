@@ -455,7 +455,6 @@ private fun OnDeviceAiCard(state: SettingsUiState, viewModel: SettingsViewModel)
                 onClick = viewModel::downloadSelectedModel,
                 enabled = !state.runtimeBusy &&
                     !state.flowBusy &&
-                    !state.testRunning &&
                     !state.loadingModel &&
                     !state.resetRunning,
                 modifier = Modifier
@@ -579,7 +578,6 @@ private fun RecommendedModelUpgrade(
                 enabled = upgrade.startBlockedMessage == null &&
                     !state.flowBusy &&
                     !state.resetRunning &&
-                    !state.testRunning &&
                     !state.loadingModel,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -957,7 +955,6 @@ private fun EngineCard(state: SettingsUiState, viewModel: SettingsViewModel) {
                         enabled = state.selectedSlm != null &&
                             !state.runtimeBusy &&
                             !state.flowBusy &&
-                            !state.testRunning &&
                             !state.loadingModel &&
                             !state.resetRunning,
                         colors = ButtonDefaults.buttonColors(containerColor = M3_PrimaryContainer)
@@ -992,61 +989,6 @@ private fun EngineCard(state: SettingsUiState, viewModel: SettingsViewModel) {
                     }
                 }
             }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Run test button
-        Button(
-            onClick = {
-                if (state.testRunning) {
-                    viewModel.cancelTestSms()
-                } else {
-                    viewModel.runTestSms()
-                }
-            },
-            enabled = state.testRunning || state.canRunTest,
-            colors = ButtonDefaults.buttonColors(containerColor = M3_SecondaryContainer),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (state.testRunning) "CANCEL TEST" else "RUN TEST SMS",
-                color = M3_OnSecondaryContainer,
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
-
-        // Test output
-        state.testProgress?.let { progress ->
-            Text(
-                text = progress,
-                color = M3_OnSurfaceVariant,
-                style = AppTypography.monoBodyBold,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-        state.filterLogs?.let { logs ->
-            OutputBox(title = "SMS Filter Pipeline Logs", content = logs.joinToString("\n"))
-        }
-        state.sessionCacheLogs?.let { logs ->
-            OutputBox(title = "KV Cache Session Logs", content = logs.joinToString("\n"))
-        }
-        state.slmPrompt?.let { prompt ->
-            OutputBox(title = "Complete SLM Input Prompt", content = prompt)
-        }
-        state.testResult?.let { result ->
-            OutputBox(title = "Diagnostic result", content = result)
-        }
-        state.testParsed?.let { parsed ->
-            OutputBox(title = "Decision Trace", content = parsed)
-        }
-        state.testError?.let { error ->
-            Text(
-                text = error,
-                color = M3_Error,
-                style = AppTypography.monoBody,
-                modifier = Modifier.padding(top = 8.dp)
-            )
         }
     }
 }
@@ -1133,30 +1075,6 @@ private fun LabelValue(label: String, value: String) {
             text = value,
             color = M3_OnSurfaceVariant,
             style = AppTypography.monoBody
-        )
-    }
-}
-
-@Composable
-private fun OutputBox(title: String, content: String) {
-    Spacer(modifier = Modifier.height(8.dp))
-    Text(
-        text = title,
-        color = M3_OnSurfaceVariant,
-        style = MaterialTheme.typography.labelSmall
-    )
-    Surface(
-        color = M3_SurfaceContainerLow,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp)
-    ) {
-        Text(
-            text = content,
-            color = M3_OnSurface,
-            style = AppTypography.monoBody,
-            modifier = Modifier.padding(10.dp)
         )
     }
 }

@@ -1394,22 +1394,26 @@ class OnboardingService : Service() {
                 // Terminal conservative exclusions await the retention contract.
                 val deterministicallyEligible = rawMessages
                 currentCoroutineContext().ensureActive()
+                var verifiedSavedCount = 0
                 transactionalMessages = withContext(Dispatchers.IO) {
                     val unsaved = mutableListOf<
                         com.pocketfinancer.sms.SmsReader.SmsMessage
                     >()
                     for (message in deterministicallyEligible) {
                         currentCoroutineContext().ensureActive()
-                        if (
-                            !pipelineService.hasVerifiedSavedSource(message)
-                        ) {
-                            unsaved += message
+                        when (pipelineService.discoveryDisposition(message)) {
+                            com.pocketfinancer.pipeline.PipelineService.DiscoverySourceDisposition.PROCESS ->
+                                unsaved += message
+                            com.pocketfinancer.pipeline.PipelineService.DiscoverySourceDisposition.ALREADY_SAVED ->
+                                verifiedSavedCount += 1
+                            com.pocketfinancer.pipeline.PipelineService.DiscoverySourceDisposition.TOMBSTONED,
+                            com.pocketfinancer.pipeline.PipelineService.DiscoverySourceDisposition.OPEN_REVIEW ->
+                                Unit
                         }
                     }
                     unsaved
                 }
-                alreadySavedCount =
-                    deterministicallyEligible.size - transactionalMessages.size
+                alreadySavedCount = verifiedSavedCount
                 val inboxHasAnyMessage = if (
                     rawMessages.isEmpty() &&
                     historyWindowDays >=

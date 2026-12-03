@@ -3,6 +3,7 @@ package com.pocketfinancer.pipeline.sms
 import android.content.Context
 import com.pocketfinancer.data.repository.GroundedAccountResolution
 import com.pocketfinancer.data.repository.GroundedAccountResolver
+import com.pocketfinancer.data.repository.SmsAutomaticDuplicateWindowConflict
 import com.pocketfinancer.data.repository.SmsAutomaticPersistenceConflict
 import com.pocketfinancer.data.repository.SmsAutomaticPersistenceReceipt
 import com.pocketfinancer.data.repository.SmsAutomaticTransactionInput
@@ -32,7 +33,9 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
 import org.junit.Test
@@ -508,6 +511,127 @@ class DefaultSmsProcessingCoordinatorTest {
         coVerify(exactly = 0) { store.claim(any(), any()) }
     }
 
+    @Test
+    fun `heartbeat IllegalStateException is guarded inside supervisorScope without aborting extraction`() =
+        runTest {
+            stubSource(POSTED_BODY)
+            coEvery { store.heartbeat(any(), any()) } throws
+                IllegalStateException("claim expired race") andThen CLAIM
+            coEvery { selector.select(any(), any()) } coAnswers {
+                delay(20_000)
+                DirectCandidateSelectorResult(
+                    rawOutput = POSTED_RAW_JSON,
+                    completion = "complete",
+                    safeErrorCode = null,
+                    model = model,
+                    performance = null,
+                    cache = null
+                )
+            }
+            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+                accountId = "acct-1",
+                matchedAliasHash = "b".repeat(64),
+                provenance = "confirmed_owned_account_alias_v1"
+            )
+            stubDuplicateCounts(SmsDuplicateMatchCounts(0, 0, 0, 0))
+            coEvery {
+                store.persistEligibleTransaction(CLAIM, any(), any(), any())
+            } returns SmsAutomaticPersistenceReceipt("tx-hb-1", "rev-hb-1")
+
+            val coordinator = coordinator()
+            val outcome = coordinator.processUsingLease(
+                refFor(POSTED_BODY),
+                snapshot(coordinator.modelIdentityForLease(lease)),
+                lease
+            )
+            val result = assertIs<SmsProcessingOutcome.Persisted>(outcome, "Unexpected outcome: $outcome")
+            assertEquals(listOf("tx-hb-1"), result.transactionIds)
+        }
+
+    @Test
+    fun `external coroutine cancellation rethrows CancellationException cleanly`() = runTest {
+        stubSource(POSTED_BODY)
+        coEvery { selector.select(any(), any()) } coAnswers {
+            delay(10_000)
+            error("unreachable")
+        }
+        val coordinator = coordinator()
+        val identity = coordinator.modelIdentityForLease(lease)
+        var capturedCancellation: CancellationException? = null
+        val job = launch {
+            try {
+                coordinator.processUsingLease(refFor(POSTED_BODY), snapshot(identity), lease)
+            } catch (e: CancellationException) {
+                capturedCancellation = e
+                throw e
+            }
+        }
+        delay(500)
+        job.cancelAndJoin()
+        assertTrue(capturedCancellation != null)
+        coVerify(exactly = 0) { store.requestStop(any(), any()) }
+    }
+
+    @Test
+    fun `inside-transaction duplicate window conflict settles to review with duplicate_possible`() =
+        runTest {
+            stubSource(POSTED_BODY)
+            stubSelectorOutput(POSTED_RAW_JSON)
+            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+                accountId = "acct-1",
+                matchedAliasHash = "b".repeat(64),
+                provenance = "confirmed_owned_account_alias_v1"
+            )
+            stubDuplicateCounts(SmsDuplicateMatchCounts(0, 0, 0, 0))
+            coEvery {
+                store.persistEligibleTransaction(CLAIM, any(), any(), any())
+            } throws SmsAutomaticDuplicateWindowConflict("duplicate_window_match")
+
+            val coordinator = coordinator()
+            val result = assertIs<SmsProcessingOutcome.RetainedForReview>(
+                coordinator.processUsingLease(
+                    refFor(POSTED_BODY),
+                    snapshot(coordinator.modelIdentityForLease(lease)),
+                    lease
+                )
+            )
+            assertEquals(listOf("duplicate_possible"), result.reasons)
+        }
+
+    @Test
+    fun `modelIdentityForLease caches sha256 across unchanged file metadata`() {
+        val coordinator = coordinator()
+        val first = coordinator.modelIdentityForLease(lease)
+        val second = coordinator.modelIdentityForLease(lease)
+        assertEquals(first, second)
+        assertTrue(first.eligible)
+    }
+
+    @Test
+    fun `not posted records sha256 of not-posted in duplicate assessment`() = runTest {
+        stubSource(POSTED_BODY)
+        stubSelectorOutput("""{"decision":"none"}""")
+        val recorded = slot<String>()
+        coEvery {
+            store.recordReconstruction(CLAIM, capture(recorded), any(), any(), any(), any())
+        } returns Unit
+
+        val coordinator = coordinator()
+        val result = assertIs<SmsProcessingOutcome.TerminallyDiscarded>(
+            coordinator.processUsingLease(
+                refFor(POSTED_BODY),
+                snapshot(coordinator.modelIdentityForLease(lease)),
+                lease
+            )
+        )
+        assertEquals("extractor_none", result.reason)
+        val json = org.json.JSONObject(recorded.captured)
+        assertEquals(
+            SmsProcessingStore.sha256("not-posted"),
+            json.getJSONObject("duplicate_assessment").getString("transaction_fingerprint")
+        )
+    }
+
     private fun coordinator() = DefaultSmsProcessingCoordinator(
         context, store, runtime, mockk(), mockk(), extractor, accountResolver, snapshotFactory
     )
@@ -544,6 +668,7 @@ class DefaultSmsProcessingCoordinatorTest {
                 direction = "debit",
                 minorUnits = 24_500L,
                 currency = "INR",
+                primaryCurrency = "INR",
                 occurredAtEpochMs = TIME,
                 duplicateWindowMs = SmsContractAssets.DUPLICATE_WINDOW_MS
             )

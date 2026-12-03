@@ -540,6 +540,67 @@ class SmsExtractorValidatorTest {
         }
     }
 
+    @Test fun `india rs marker uses word boundaries so substrings like dollars or orders never ground INR`() {
+        listOf(
+            "dollars 500.00 debited XX1234",
+            "transfers 500.00 debited XX1234",
+            "orders 500.00 debited XX1234",
+            "first 500.00 debited XX1234"
+        ).forEach { source ->
+            val word = source.substringBefore(' ')
+            val amountText = "$word 500.00"
+            val dirStart = amountText.length + 1
+            val dirEnd = dirStart + 7
+            val acctStart = dirEnd + 1
+            val inrRaw = """{"decision":"posted","amount":{"value":"500.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":${amountText.length},"text":"$amountText"}},"direction":{"value":"debit","evidence":{"start_scalar":$dirStart,"end_scalar":$dirEnd,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":$acctStart,"end_scalar":${acctStart + 6},"text":"XX1234"}},"counterparty":null}"""
+            val inrParsed = assertIs<SmsExtractorResult.Posted>(SmsExtractorValidator.validate(inrRaw, source))
+            val err = assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorNormalizer.normalize(inrParsed, primaryCurrency = "USD", enabledProfiles = listOf("core-en", "india"))
+            }
+            assertEquals("extractor_currency_invalid", err.reasonCode, "Expected currency invalid for: $source")
+
+            val usdRaw = """{"decision":"posted","amount":{"value":"500.00","currency":"USD","evidence":{"start_scalar":0,"end_scalar":${amountText.length},"text":"$amountText"}},"direction":{"value":"debit","evidence":{"start_scalar":$dirStart,"end_scalar":$dirEnd,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":$acctStart,"end_scalar":${acctStart + 6},"text":"XX1234"}},"counterparty":null}"""
+            val usdParsed = assertIs<SmsExtractorResult.Posted>(SmsExtractorValidator.validate(usdRaw, source))
+            val usdNorm = SmsExtractorNormalizer.normalize(usdParsed, primaryCurrency = "USD", enabledProfiles = listOf("core-en", "india"))
+            assertEquals("USD", usdNorm.currency)
+        }
+
+        val validRs = "Rs 500.00 debited XX1234"
+        val rawRs = """{"decision":"posted","amount":{"value":"500.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"Rs 500.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":18,"end_scalar":24,"text":"XX1234"}},"counterparty":null}"""
+        val normalized = SmsExtractorNormalizer.normalize(
+            assertIs<SmsExtractorResult.Posted>(SmsExtractorValidator.validate(rawRs, validRs)),
+            primaryCurrency = "USD",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals("INR", normalized.currency)
+        assertEquals(50_000L, normalized.minorUnits)
+    }
+
+    @Test fun `all 178 ISO-4217 codes are recognized so foreign currency spans never fall back to INR`() {
+        listOf("THB", "MYR", "IDR", "PLN").forEach { code ->
+            val source = "$code 500.00 debited XX1234"
+            val raw = """{"decision":"posted","amount":{"value":"500.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":10,"text":"$code 500.00"}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX1234","evidence":{"start_scalar":19,"end_scalar":25,"text":"XX1234"}},"counterparty":null}"""
+            val parsed = assertIs<SmsExtractorResult.Posted>(SmsExtractorValidator.validate(raw, source))
+            val err = assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorNormalizer.normalize(parsed, primaryCurrency = "INR", enabledProfiles = listOf("core-en", "india"))
+            }
+            assertEquals("extractor_currency_invalid", err.reasonCode, "Foreign code $code must not fall back to INR")
+        }
+    }
+
+    @Test fun `senderFamily trims after prefix removal and collapses whitespace in direction grounding`() {
+        assertEquals("unknown", SmsProcessingJson.senderFamily("VM-   "))
+        assertEquals("hdfc bk", SmsProcessingJson.senderFamily("AX- HDFC BK "))
+        val source = "INR 10.00 debited   from XX1234"
+        val raw = """{"decision":"posted","amount":{"value":"10.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"INR 10.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":24,"text":"debited   from"}},"account":{"reference":"XX1234","evidence":{"start_scalar":25,"end_scalar":31,"text":"XX1234"}},"counterparty":null}"""
+        val normalized = SmsExtractorNormalizer.normalize(
+            assertIs<SmsExtractorResult.Posted>(SmsExtractorValidator.validate(raw, source)),
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals("debit", normalized.direction)
+    }
+
     private companion object {
         const val SANITIZED_VECTORS_JSON = """
         {

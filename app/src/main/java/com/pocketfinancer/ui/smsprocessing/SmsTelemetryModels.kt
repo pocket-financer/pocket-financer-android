@@ -22,6 +22,7 @@ enum class SmsTelemetryStatus {
     ACTIVE,
     SAVED,
     ALREADY_SAVED,
+    RETAINED_REVIEW,
     FILTERED_OUT,
     ERROR;
 
@@ -30,6 +31,7 @@ enum class SmsTelemetryStatus {
             "syncing" -> ACTIVE
             "synced" -> SAVED
             "already_saved" -> ALREADY_SAVED
+            "retained_review" -> RETAINED_REVIEW
             "filtered_out" -> FILTERED_OUT
             "error" -> ERROR
             else -> PENDING
@@ -121,6 +123,7 @@ fun telemetrySettledPersistenceLabel(status: SmsTelemetryStatus): String? =
     when (status) {
         SmsTelemetryStatus.SAVED -> "Saved to encrypted ledger"
         SmsTelemetryStatus.ALREADY_SAVED -> "Verified in encrypted ledger"
+        SmsTelemetryStatus.RETAINED_REVIEW -> "Saved for review"
         else -> null
     }
 
@@ -137,7 +140,8 @@ data class SmsTelemetrySettledFacts(
 fun telemetrySettledFacts(
     status: SmsTelemetryStatus
 ): SmsTelemetrySettledFacts = SmsTelemetrySettledFacts(
-    upstreamCompleted = status == SmsTelemetryStatus.SAVED,
+    upstreamCompleted = status == SmsTelemetryStatus.SAVED ||
+        status == SmsTelemetryStatus.RETAINED_REVIEW,
     upstreamUnavailable = status == SmsTelemetryStatus.ALREADY_SAVED,
     ledgerVerified = status == SmsTelemetryStatus.SAVED ||
         status == SmsTelemetryStatus.ALREADY_SAVED
@@ -178,7 +182,7 @@ object SmsTelemetryPresenter {
             state.activeSmsPipelineItem()?.id == sms.id
         val activeStageIndex = when {
             isActive -> state.currentStageIndex ?: 0
-            sms.status in setOf("synced", "already_saved", "filtered_out") -> 4
+            sms.status in setOf("synced", "already_saved", "retained_review", "filtered_out") -> 4
             else -> 0
         }
         val status = if (isActive) {
@@ -381,7 +385,7 @@ private fun SyncSmsItem.telemetrySource(): SmsTelemetrySource =
     } else {
         SmsTelemetrySource.Unavailable(
             detail = if (
-                status in setOf("synced", "already_saved", "filtered_out")
+                status in setOf("synced", "already_saved", "retained_review", "filtered_out")
             ) {
                 "Source evidence was cleared from this processing log after the result settled."
             } else {
@@ -441,6 +445,8 @@ private fun manualJsonOutput(
     sms.status == "synced" -> "Raw JSON output was not retained after sync."
     sms.status == "already_saved" ->
         "Raw JSON output was not retained for an existing transaction."
+    sms.status == "retained_review" ->
+        "Raw extraction details are stored inside Saved alert reviews."
     sms.status == "filtered_out" ->
         "No transaction JSON was retained for this message."
     sms.status == "error" ->
@@ -473,6 +479,8 @@ private fun manualParsedOutput(
             "counterparty=${sms.parsedMerchant ?: "-"}"
     sms.status == "already_saved" ->
         "The encrypted ledger already owns this source evidence."
+    sms.status == "retained_review" ->
+        "Alert saved for owner review. Open Saved alert reviews to confirm, correct, or reject."
     sms.status == "filtered_out" ->
         "No transaction was saved for this message."
     sms.status == "error" ->

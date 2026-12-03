@@ -67,7 +67,7 @@ import javax.inject.Singleton
         LegacyTransactionSnapshotEntity::class,
         SmsTraceImportReceiptEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -497,6 +497,68 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds a dedicated tombstone metadata column on admitted sources, cleans up
+         * unstarted legacy v1 placeholders from v5->v6 backfill, and populates NULL
+         * sourceEventId on legacy/single-event transactions so the unique index holds.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `sms_admitted_sources` ADD COLUMN `tombstoneMetadataJson` TEXT"
+                )
+                db.execSQL(
+                    """
+                    UPDATE `sms_admitted_sources`
+                    SET `tombstoneMetadataJson` = `sourceAlternateFingerprint`,
+                        `sourceAlternateFingerprint` = NULL
+                    WHERE `retentionState` IN (
+                        'terminally_discarded',
+                        'tombstoned_excluded',
+                        'tombstoned_none',
+                        'tombstoned_rejected'
+                    )
+                      AND `sourceAlternateFingerprint` LIKE '{%'
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    DELETE FROM `sms_processing_operations`
+                    WHERE `contractReleaseId` = 'native-integration-v1'
+                      AND `state` = 'awaiting_configuration'
+                      AND `settledAt` IS NULL
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE `sms_admitted_sources`
+                    SET `retentionState` = 'admitted'
+                    WHERE `retentionState` = 'retained'
+                      AND `id` IN (SELECT `candidateKey` FROM `queued_sms_candidates`)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM `sms_processing_operations` AS op
+                          WHERE op.`sourceId` = `sms_admitted_sources`.`id`
+                      )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE `transactions`
+                    SET `sourceEventId` = CASE
+                        WHEN (
+                            SELECT COUNT(*) FROM `transactions` AS t2
+                            WHERE t2.`sourceConnector` = `transactions`.`sourceConnector`
+                              AND t2.`sourceMessageId` = `transactions`.`sourceMessageId`
+                              AND t2.`sourceEventId` IS NULL
+                        ) = 1 THEN 'legacy'
+                        ELSE `id`
+                    END
+                    WHERE `sourceEventId` IS NULL
+                    """.trimIndent()
+                )
+            }
+        }
+
         private fun createNativeSmsTables(db: SupportSQLiteDatabase) {
             val statements = listOf(
                 """
@@ -784,7 +846,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
-                    MIGRATION_7_8
+                    MIGRATION_7_8,
+                    MIGRATION_8_9
                 )
 
             return builder.build()

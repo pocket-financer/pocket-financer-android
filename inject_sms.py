@@ -2,22 +2,44 @@ import argparse
 import json
 import os
 import random
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
-def detect_devices():
+
+def resolve_adb_path(explicit_adb: str | None = None) -> str | None:
+    """Resolve adb from --adb, ADB_PATH, ANDROID_HOME/ANDROID_SDK_ROOT, or PATH."""
+    candidates: list[Path | str] = []
+    if explicit_adb:
+        candidates.append(Path(explicit_adb).expanduser())
+    env_adb = os.environ.get("ADB_PATH")
+    if env_adb:
+        candidates.append(Path(env_adb).expanduser())
+    adb_name = "adb.exe" if os.name == "nt" else "adb"
+    for sdk_var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk_root = os.environ.get(sdk_var)
+        if sdk_root:
+            candidates.append(Path(sdk_root).expanduser() / "platform-tools" / adb_name)
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return str(candidate)
+    return shutil.which("adb")
+
+
+def detect_devices(explicit_adb: str | None = None):
     """Run `adb devices` and parse connected device serial numbers."""
-    adb_path = r"C:\Users\manis\AppData\Local\Android\Sdk\platform-tools\adb.exe"
-    if not os.path.exists(adb_path):
-        adb_path = "adb"  # fallback to PATH
-    
+    adb_path = resolve_adb_path(explicit_adb)
+    if not adb_path:
+        print("Error: Could not find adb. Pass --adb, set ADB_PATH/ANDROID_HOME, or add adb to PATH.")
+        return [], None
+
     try:
         output = subprocess.check_output([adb_path, "devices"], text=True)
     except Exception as e:
         print(f"Error running adb: {e}")
         return [], adb_path
-        
+
     devices = []
     for line in output.strip().splitlines()[1:]:
         if not line.strip():
@@ -44,12 +66,18 @@ def main():
         ),
         help="JSONL dataset (default: the sibling pocket-financer-intelligence checkout)",
     )
-    dataset_path = parser.parse_args().dataset.expanduser()
+    parser.add_argument(
+        "--adb",
+        default=None,
+        help="Path to adb binary (default: ADB_PATH, ANDROID_HOME/ANDROID_SDK_ROOT, or PATH)",
+    )
+    args = parser.parse_args()
+    dataset_path = args.dataset.expanduser()
     if not dataset_path.is_file():
         print(f"Error: Dataset not found at {dataset_path}")
         return
-        
-    devices, adb_path = detect_devices()
+
+    devices, adb_path = detect_devices(args.adb)
     if not devices:
         print("Error: No connected Android devices detected. Make sure your emulator or phone is connected via ADB.")
         return
@@ -87,14 +115,14 @@ def main():
         
     print(f"Selected {len(sms_entries)} SMS messages for injection (10 transactional, 10 promotional).")
     
-    # We want to distribute these SMS messages across the last 14 days
-    # so they fall inside the onboarding 14-day sync window.
+    # Distribute these SMS messages across the last 7 days so they fall
+    # inside the default recent-scan and adaptive onboarding windows.
     now_ms = int(time.time() * 1000)
-    fourteen_days_ms = 14 * 24 * 60 * 60 * 1000
-    start_time_ms = now_ms - fourteen_days_ms
-    
+    window_ms = 7 * 24 * 60 * 60 * 1000
+    start_time_ms = now_ms - window_ms
+
     # Distribute uniformly
-    interval = fourteen_days_ms // len(sms_entries)
+    interval = window_ms // len(sms_entries)
     
     # Iterate and inject per device
     for device in devices:

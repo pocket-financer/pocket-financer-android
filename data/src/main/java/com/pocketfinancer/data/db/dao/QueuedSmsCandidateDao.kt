@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.pocketfinancer.data.db.entity.QueuedSmsCandidateEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface QueuedSmsCandidateDao {
@@ -101,6 +102,10 @@ interface QueuedSmsCandidateDao {
             END,
             updatedAt = :updatedAt
         WHERE candidateKey = :candidateKey
+          AND state = 'pending'
+          AND NOT EXISTS (
+              SELECT 1 FROM sms_processing_operations WHERE sourceId = queued_sms_candidates.candidateKey
+          )
         """
     )
     suspend fun preserveSourceMetadata(
@@ -231,6 +236,9 @@ interface QueuedSmsCandidateDao {
 
     @Query("SELECT COUNT(*) FROM queued_sms_candidates")
     suspend fun count(): Int
+
+    @Query("SELECT COUNT(*) FROM queued_sms_candidates")
+    fun observeCount(): Flow<Int>
 
     @Query(
         """

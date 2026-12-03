@@ -58,6 +58,11 @@ data class SmsOperationSnapshot(
     val admissionClaim: SmsOperationClaim? = null
 )
 
+data class PreparedSmsOperationSnapshot(
+    val snapshot: SmsOperationSnapshot,
+    val storedOperation: SmsProcessingOperationEntity
+)
+
 @Singleton
 class SmsOperationSnapshotFactory @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -67,7 +72,11 @@ class SmsOperationSnapshotFactory @Inject constructor(
         SmsContractAssets.verify(context.assets)
     }
 
-    suspend fun create(
+    /**
+     * Validates inputs, verifies packaged contract assets, and constructs the frozen
+     * snapshot and unpersisted operation entity without touching Room.
+     */
+    fun prepare(
         source: AdmittedMessageRef,
         trigger: String,
         primaryCurrency: String,
@@ -83,7 +92,7 @@ class SmsOperationSnapshotFactory @Inject constructor(
         now: Long = System.currentTimeMillis(),
         grammarEnabled: Boolean = false,
         strictSpanCoordinates: Boolean = false
-    ): SmsOperationSnapshot {
+    ): PreparedSmsOperationSnapshot {
         require(trigger in TRIGGERS)
         require(primaryCurrency in CurrencyProfileRegistry.scales)
         require(
@@ -163,21 +172,64 @@ class SmsOperationSnapshotFactory @Inject constructor(
             settlementReceiptJson = null,
             deletionEpoch = 0
         )
-        val admissionClaim = if (trigger == "retry") {
-            store.createRetryOperationAndClaim(storedOperation)
-        } else {
-            store.createOperation(storedOperation)
-            null
-        }
-        return SmsOperationSnapshot(
+        val snapshot = SmsOperationSnapshot(
             operationId = operationId,
             parentOperationId = parentOperationId,
             stableEventId = resolvedStableEventId,
             configuration = configuration,
             configurationJson = configurationJson,
             configurationHash = configurationHash,
-            admissionClaim = admissionClaim
+            admissionClaim = null
         )
+        return PreparedSmsOperationSnapshot(snapshot, storedOperation)
+    }
+
+    suspend fun persistPrepared(prepared: PreparedSmsOperationSnapshot): SmsOperationSnapshot {
+        store.createOperation(prepared.storedOperation)
+        return prepared.snapshot
+    }
+
+    suspend fun create(
+        source: AdmittedMessageRef,
+        trigger: String,
+        primaryCurrency: String,
+        enabledProfiles: List<String>,
+        receivedTimestampEpochMs: Long,
+        receivedTimestampProvenance: String,
+        admissionTimestampEpochMs: Long,
+        modelIdentity: SmsModelIdentity,
+        runtimeVersion: String,
+        deviceCohort: String,
+        stableEventId: String? = null,
+        parentOperationId: String? = null,
+        now: Long = System.currentTimeMillis(),
+        grammarEnabled: Boolean = false,
+        strictSpanCoordinates: Boolean = false
+    ): SmsOperationSnapshot {
+        val prepared = prepare(
+            source = source,
+            trigger = trigger,
+            primaryCurrency = primaryCurrency,
+            enabledProfiles = enabledProfiles,
+            receivedTimestampEpochMs = receivedTimestampEpochMs,
+            receivedTimestampProvenance = receivedTimestampProvenance,
+            admissionTimestampEpochMs = admissionTimestampEpochMs,
+            modelIdentity = modelIdentity,
+            runtimeVersion = runtimeVersion,
+            deviceCohort = deviceCohort,
+            stableEventId = stableEventId,
+            parentOperationId = parentOperationId,
+            now = now,
+            grammarEnabled = grammarEnabled,
+            strictSpanCoordinates = strictSpanCoordinates
+        )
+        val admissionClaim = if (trigger == "retry") {
+            store.createRetryOperationAndClaim(prepared.storedOperation)
+        } else {
+            store.createOperation(prepared.storedOperation)
+            null
+        }
+        return prepared.snapshot.copy(admissionClaim = admissionClaim)
     }
 
     /**

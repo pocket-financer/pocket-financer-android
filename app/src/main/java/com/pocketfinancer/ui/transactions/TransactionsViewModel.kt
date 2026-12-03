@@ -6,11 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
 import com.pocketfinancer.data.model.Account
+import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.data.repository.AccountRepository
+import com.pocketfinancer.data.repository.SmsReviewInboxItem
 import com.pocketfinancer.data.repository.SmsReviewRepository
 import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
+import com.pocketfinancer.ui.common.CurrencyFormatter
 import com.pocketfinancer.ui.home.HomeSyncManager
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
 import com.pocketfinancer.ui.home.HomeSyncState
@@ -21,6 +24,7 @@ import com.pocketfinancer.ui.home.manualSyncPreDispatchRejectionMessage
 import com.pocketfinancer.ui.home.manualSyncPresentationState
 import com.pocketfinancer.ui.home.sanitizedManualSyncState
 import com.pocketfinancer.ui.home.showManualSyncStopRejectionFeedback
+import com.pocketfinancer.pipeline.sms.SmsContractAssets
 import com.pocketfinancer.pipeline.sms.SmsPrefilter
 import com.pocketfinancer.inference.SlmRuntimeOwner
 import com.pocketfinancer.SlmAppFlowCoordinator
@@ -54,18 +58,60 @@ data class TransactionsUiState(
     val searchQuery: String = "",
     val sortOption: SortOption = SortOption.DATE_DESC,
     val processingOperations: List<SmsProcessingOperationEntity> = emptyList(),
-    val reviewCases: List<SmsReviewCaseEntity> = emptyList()
+    val reviewCases: List<SmsReviewCaseEntity> = emptyList(),
+    val reviewInboxItems: List<SmsReviewInboxItem> = emptyList(),
+    val primaryCurrency: String = "INR"
 )
 
 @HiltViewModel
-class TransactionsViewModel @Inject constructor(
+class TransactionsViewModel private constructor(
     @ApplicationContext private val context: Context,
     private val transactionRepository: TransactionRepository,
     private val accountRepository: AccountRepository,
     private val syncManager: HomeSyncManager,
     private val appFlowCoordinator: SlmAppFlowCoordinator,
-    private val smsReviewRepository: SmsReviewRepository
+    private val smsReviewRepository: SmsReviewRepository,
+    private val processingConfigurationRepository: ProcessingConfigurationRepository?,
+    @Suppress("UNUSED_PARAMETER") unusedMarker: Boolean
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        transactionRepository: TransactionRepository,
+        accountRepository: AccountRepository,
+        syncManager: HomeSyncManager,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        smsReviewRepository: SmsReviewRepository,
+        processingConfigurationRepository: ProcessingConfigurationRepository
+    ) : this(
+        context = context,
+        transactionRepository = transactionRepository,
+        accountRepository = accountRepository,
+        syncManager = syncManager,
+        appFlowCoordinator = appFlowCoordinator,
+        smsReviewRepository = smsReviewRepository,
+        processingConfigurationRepository = processingConfigurationRepository,
+        unusedMarker = false
+    )
+
+    internal constructor(
+        context: Context,
+        transactionRepository: TransactionRepository,
+        accountRepository: AccountRepository,
+        syncManager: HomeSyncManager,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        smsReviewRepository: SmsReviewRepository
+    ) : this(
+        context = context,
+        transactionRepository = transactionRepository,
+        accountRepository = accountRepository,
+        syncManager = syncManager,
+        appFlowCoordinator = appFlowCoordinator,
+        smsReviewRepository = smsReviewRepository,
+        processingConfigurationRepository = null,
+        unusedMarker = true
+    )
 
     private val _activeSegment = MutableStateFlow("All")
     val activeSegment: StateFlow<String> = _activeSegment.asStateFlow()
@@ -82,12 +128,9 @@ class TransactionsViewModel @Inject constructor(
     private val _sortOption = MutableStateFlow(SortOption.DATE_DESC)
     val sortOption: StateFlow<SortOption> = _sortOption.asStateFlow()
 
-    private val _processingOperations = MutableStateFlow<List<SmsProcessingOperationEntity>>(emptyList())
-    private val _reviewCases = MutableStateFlow<List<SmsReviewCaseEntity>>(emptyList())
-
-    init {
-        refreshNativeWork()
-    }
+    private val primaryCurrencyFlow: StateFlow<String?> =
+        processingConfigurationRepository?.confirmedPrimaryCurrencyFlow
+            ?: MutableStateFlow(processingConfigurationRepository?.confirmedPrimaryCurrency())
 
     /** Full evidence is collected only by an open telemetry sheet. */
     val manualSyncTelemetry: StateFlow<HomeSyncState> = syncManager.syncState
@@ -111,19 +154,26 @@ class TransactionsViewModel @Inject constructor(
         manualSyncUiState,
         _searchQuery,
         _sortOption,
-        _processingOperations,
-        _reviewCases
+        smsReviewRepository.observeActiveOperations(),
+        smsReviewRepository.observeOpenInboxItems(),
+        primaryCurrencyFlow
     ) { flowsArray ->
+        @Suppress("UNCHECKED_CAST")
         val txs = flowsArray[0] as List<Transaction>
         val segment = flowsArray[1] as String
         val selected = flowsArray[2] as Transaction?
+        @Suppress("UNCHECKED_CAST")
         val accountsList = flowsArray[3] as List<Account>
         val selectedAccId = flowsArray[4] as String
         val syncState = flowsArray[5] as HomeSyncState
         val query = flowsArray[6] as String
         val sort = flowsArray[7] as SortOption
+        @Suppress("UNCHECKED_CAST")
         val processing = flowsArray[8] as List<SmsProcessingOperationEntity>
-        val reviews = flowsArray[9] as List<SmsReviewCaseEntity>
+        @Suppress("UNCHECKED_CAST")
+        val inboxItems = flowsArray[9] as List<SmsReviewInboxItem>
+        val confirmedPrimary = flowsArray[10] as String?
+        val primaryCurrency = CurrencyFormatter.normalizeCode(confirmedPrimary, "INR")
 
         val filteredBySegment = when (segment) {
             "Debits" -> txs.filter { it.type == TransactionType.DEBIT }
@@ -163,7 +213,9 @@ class TransactionsViewModel @Inject constructor(
             searchQuery = query,
             sortOption = sort,
             processingOperations = processing,
-            reviewCases = reviews
+            reviewCases = inboxItems.map { it.reviewCase },
+            reviewInboxItems = inboxItems,
+            primaryCurrency = primaryCurrency
         )
     }
     .stateIn(
@@ -190,17 +242,6 @@ class TransactionsViewModel @Inject constructor(
 
     fun updateSortOption(option: SortOption) {
         _sortOption.value = option
-    }
-
-    fun refreshNativeWork() {
-        viewModelScope.launch {
-            runCatching {
-                smsReviewRepository.activeOperations() to smsReviewRepository.openCases()
-            }.onSuccess { (processing, reviews) ->
-                _processingOperations.value = processing
-                _reviewCases.value = reviews
-            }
-        }
     }
 
     fun resetSyncState() {
@@ -303,7 +344,8 @@ class TransactionsViewModel @Inject constructor(
         const val SOURCE_EVIDENCE_UNAVAILABLE =
             "Source evidence is unavailable after terminal processing."
         const val DECISION_TRACE_MESSAGE =
-            "The legacy extraction prompt is no longer used. Open Saved alert reviews to inspect the durable Decision Trace."
+            "Contract: ${SmsContractAssets.RELEASE_ID} (${SmsContractAssets.PROCESSING_RESULT_CONTRACT}). " +
+                "Open Saved alert reviews to inspect the durable Decision Trace."
     }
 }
 
