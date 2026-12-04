@@ -31,6 +31,7 @@ import com.pocketfinancer.ui.review.ReviewDetailScreen
 import com.pocketfinancer.ui.review.ReviewInboxScreen
 import com.pocketfinancer.ui.home.HomeScreen
 import com.pocketfinancer.ui.insights.InsightsScreen
+import com.pocketfinancer.ui.theme.AppearanceMode
 import com.pocketfinancer.ui.theme.M3_OnSecondaryContainer
 import com.pocketfinancer.ui.theme.M3_OnSurface
 import com.pocketfinancer.ui.theme.M3_OnSurfaceVariant
@@ -39,8 +40,10 @@ import com.pocketfinancer.ui.theme.M3_SurfaceContainer
 import com.pocketfinancer.ui.theme.PocketFinancerTheme
 
 @Composable
-fun PocketFinancerRoot() {
-    PocketFinancerTheme {
+fun PocketFinancerRoot(
+    appearanceMode: AppearanceMode = AppearanceMode.AUTO
+) {
+    PocketFinancerTheme(appearanceMode = appearanceMode) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val preferences = remember(context) {
             context.getSharedPreferences(

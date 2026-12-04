@@ -6,15 +6,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+internal const val TABULAR_NUMERALS_FEATURE = "tnum"
+
 /**
- * PocketFinancer Typography — Full M3 type scale (all 15 tokens).
+ * PocketFinancer Typography — Direction B ("Rams Counterbalance") M3 type scale.
  *
- * Sizes, weights, line heights, and letter spacing follow the M3 baseline spec.
- * Reference: https://m3.material.io/styles/typography/type-scale-tokens
- *
- * Brand deviations:
- * - labelMedium / labelSmall use Monospace (financial data: account codes, timestamps)
- * - All other tokens use system SansSerif (Roboto on Android)
+ * - UI text uses clean system SansSerif.
+ * - Numeric / technical tokens (`labelMedium`, `labelSmall`, and numeric aliases
+ *   in [AppTypography]) use Monospace with tabular digits (`fontFeatureSettings = "tnum"`).
  *
  * For domain-specific styles (hero amounts, monospaced values, screen headers),
  * prefer [AppTypography] semantic aliases over raw M3 tokens.
@@ -22,10 +21,9 @@ import androidx.compose.ui.unit.sp
 val PocketFinancerTypography = Typography(
 
     // ── DISPLAY ─────────────────────────────────────────────────────────
-    // Short, impactful hero text. Rarely used directly on mobile.
     displayLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,     // M3: 400
+        fontWeight = FontWeight.Normal,
         fontSize = 57.sp,
         lineHeight = 64.sp,
         letterSpacing = (-0.25).sp
@@ -46,10 +44,9 @@ val PocketFinancerTypography = Typography(
     ),
 
     // ── HEADLINE ────────────────────────────────────────────────────────
-    // High-emphasis text marking primary content sections.
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,     // M3: 400
+        fontWeight = FontWeight.Normal,
         fontSize = 32.sp,
         lineHeight = 40.sp,
         letterSpacing = 0.sp
@@ -70,17 +67,16 @@ val PocketFinancerTypography = Typography(
     ),
 
     // ── TITLE ───────────────────────────────────────────────────────────
-    // Medium-emphasis text, shorter than headlines.
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,     // M3: 400
+        fontWeight = FontWeight.Normal,
         fontSize = 22.sp,
         lineHeight = 28.sp,
         letterSpacing = 0.sp
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,     // M3: 500
+        fontWeight = FontWeight.Medium,
         fontSize = 16.sp,
         lineHeight = 24.sp,
         letterSpacing = 0.15.sp
@@ -94,50 +90,50 @@ val PocketFinancerTypography = Typography(
     ),
 
     // ── BODY ────────────────────────────────────────────────────────────
-    // Long-form readable content.
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,     // M3: 400
+        fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 24.sp,
         letterSpacing = 0.5.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,     // M3: 400
+        fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.25.sp
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,     // M3: 400
+        fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.4.sp
     ),
 
     // ── LABEL ───────────────────────────────────────────────────────────
-    // Small UI elements: buttons, chips, navigation, metadata.
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,     // M3: 500
+        fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.1.sp
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.Monospace,  // Brand: Monospace for account codes / summary amounts
-        fontWeight = FontWeight.Medium,     // M3: 500
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
+        letterSpacing = 0.5.sp,
+        fontFeatureSettings = TABULAR_NUMERALS_FEATURE
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.Monospace,  // Brand: Monospace for timestamps / metadata tags
-        fontWeight = FontWeight.Medium,     // M3: 500
-        fontSize = 11.sp,                   // M3 minimum (was 10sp)
-        lineHeight = 16.sp,                 // M3: 16sp (was 12sp)
-        letterSpacing = 0.5.sp
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.5.sp,
+        fontFeatureSettings = TABULAR_NUMERALS_FEATURE
     )
 )
