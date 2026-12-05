@@ -1,13 +1,11 @@
 package com.pocketfinancer.ui.navigation
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.List
-import androidx.compose.material.icons.outlined.PieChart
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -17,22 +15,45 @@ sealed class Screen(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    data object Home : Screen("home", "Home", Icons.Filled.Home, Icons.Outlined.Home)
-    data object Transactions : Screen("transactions", "Transactions", Icons.Filled.List, Icons.Outlined.List)
-    data object Insights : Screen("insights", "Insights", Icons.Filled.PieChart, Icons.Outlined.PieChart)
-    data object Settings : Screen("settings", "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
-    data object Reviews : Screen("reviews", "Reviews", Icons.Filled.List, Icons.Outlined.List)
+    data object Home : Screen(
+        route = "home",
+        label = "Home",
+        selectedIcon = Icons.Filled.GridView,
+        unselectedIcon = Icons.Outlined.GridView
+    )
+
+    data object Transactions : Screen(
+        route = "transactions",
+        label = "Transactions",
+        selectedIcon = Icons.AutoMirrored.Filled.FormatListBulleted,
+        unselectedIcon = Icons.AutoMirrored.Outlined.FormatListBulleted
+    )
+
+    data object Settings : Screen(
+        route = "settings",
+        label = "Settings",
+        selectedIcon = Icons.Filled.Settings,
+        unselectedIcon = Icons.Outlined.Settings
+    )
+
+    data object Reviews : Screen(
+        route = "reviews",
+        label = "Reviews",
+        selectedIcon = Icons.AutoMirrored.Filled.FormatListBulleted,
+        unselectedIcon = Icons.AutoMirrored.Outlined.FormatListBulleted
+    )
 
     data object ReviewDetail : Screen(
-        "reviews/{reviewCaseId}",
-        "Review",
-        Icons.Filled.List,
-        Icons.Outlined.List
+        route = "reviews/{reviewCaseId}",
+        label = "Review",
+        selectedIcon = Icons.AutoMirrored.Filled.FormatListBulleted,
+        unselectedIcon = Icons.AutoMirrored.Outlined.FormatListBulleted
     ) {
         fun route(reviewCaseId: String) = "reviews/$reviewCaseId"
     }
 
     companion object {
-        val tabs = listOf(Home, Transactions, Insights, Settings)
+        val tabs: List<Screen>
+            get() = listOf(Home, Transactions, Settings)
     }
 }

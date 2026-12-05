@@ -19,6 +19,7 @@ import com.pocketfinancer.data.db.entity.SmsSourceMetadataEventEntity
 import com.pocketfinancer.data.db.entity.SmsTraceImportReceiptEntity
 import com.pocketfinancer.data.db.entity.SmsUserFeedbackEventEntity
 import com.pocketfinancer.data.db.entity.TransactionEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SmsProcessingDao {
@@ -194,10 +195,28 @@ interface SmsProcessingDao {
     suspend fun getOpenReviewCases(): List<SmsReviewCaseEntity>
 
     @Query(
+        "SELECT COUNT(*) FROM sms_review_cases " +
+            "WHERE state IN ('open', 'draft', 'waiting_retry')"
+    )
+    fun observeOpenReviewCount(): Flow<Int>
+
+    @Query(
+        "SELECT * FROM sms_review_cases " +
+            "WHERE state IN ('open', 'draft', 'waiting_retry') ORDER BY updatedAt ASC"
+    )
+    fun observeOpenReviewCases(): Flow<List<SmsReviewCaseEntity>>
+
+    @Query(
         "SELECT * FROM sms_processing_operations " +
             "WHERE settledAt IS NULL ORDER BY updatedAt DESC"
     )
     suspend fun getActiveOperations(): List<SmsProcessingOperationEntity>
+
+    @Query(
+        "SELECT * FROM sms_processing_operations " +
+            "WHERE settledAt IS NULL ORDER BY updatedAt DESC"
+    )
+    fun observeActiveOperations(): Flow<List<SmsProcessingOperationEntity>>
 
     @Query(
         """

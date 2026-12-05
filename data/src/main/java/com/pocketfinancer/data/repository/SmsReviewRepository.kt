@@ -23,6 +23,7 @@ import java.math.BigDecimal
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.Flow
 
 enum class SmsReviewAction(val wireValue: String) {
     CONFIRM("confirm"),
@@ -91,7 +92,14 @@ class SmsReviewRepository @Inject constructor(
 ) {
     suspend fun openCases(): List<SmsReviewCaseEntity> = dao.getOpenReviewCases()
 
+    fun observeOpenReviewCount(): Flow<Int> = dao.observeOpenReviewCount()
+
+    fun observeOpenCases(): Flow<List<SmsReviewCaseEntity>> = dao.observeOpenReviewCases()
+
     suspend fun activeOperations(): List<SmsProcessingOperationEntity> = dao.getActiveOperations()
+
+    fun observeActiveOperations(): Flow<List<SmsProcessingOperationEntity>> =
+        dao.observeActiveOperations()
 
     suspend fun details(reviewCaseId: String): SmsReviewDetails {
         val review = dao.getReviewCase(reviewCaseId)

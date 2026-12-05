@@ -52,6 +52,8 @@ import com.pocketfinancer.ui.onboarding.OnboardingRunGenerationStore
 import com.pocketfinancer.ui.onboarding.OnboardingService
 import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
 import com.pocketfinancer.ui.onboarding.withoutHistoricalSmsActivity
+import com.pocketfinancer.ui.theme.AppearanceMode
+import com.pocketfinancer.ui.theme.AppearancePreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -111,6 +113,8 @@ data class SettingsUiState(
     val primaryCurrency: String = "INR",
     val confirmedPrimaryCurrency: String? = null,
     val primaryCurrencyError: String? = null,
+    val appearanceMode: AppearanceMode = AppearanceMode.AUTO,
+    val appearanceModeError: String? = null,
     val gbnfGrammarEnabled: Boolean = false,
     val gbnfGrammarError: String? = null,
     val strictSpanCoordinates: Boolean = false,
@@ -196,6 +200,7 @@ class SettingsViewModel @Inject constructor(
     private val processingConfigurationRepository: ProcessingConfigurationRepository,
     private val smsWorkScheduler: SmsWorkScheduler,
     private val pipelineService: PipelineService,
+    private val appearancePreferences: AppearancePreferences,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
 
@@ -217,11 +222,18 @@ class SettingsViewModel @Inject constructor(
             strictSpanCoordinates = slmProcessingPreferences.strictSpanCoordinates.value,
             primaryCurrency = processingConfigurationRepository.confirmedPrimaryCurrency() ?: "INR",
             confirmedPrimaryCurrency = processingConfigurationRepository.confirmedPrimaryCurrency(),
+            appearanceMode = appearancePreferences.appearanceMode.value,
             initialSetupModelPrepared =
                 setupImportStore.state.value.modelPrepared
         )
         refreshPermissionHealth()
         applyRuntimeState(slmRuntime.state.value)
+
+        viewModelScope.launch {
+            appearancePreferences.appearanceMode.collect { mode ->
+                _state.value = _state.value.copy(appearanceMode = mode)
+            }
+        }
 
         viewModelScope.launch {
             slmRuntime.state.collect { runtimeState ->
@@ -496,6 +508,25 @@ class SettingsViewModel @Inject constructor(
         if (!canCancelModelUpgrade(onboardingSyncManager.syncState.value)) return
         onboardingSyncManager.requestModelUpgradeCancellation(context)
     }
+
+    fun setAppearanceMode(mode: AppearanceMode) {
+        val result = runCatching { appearancePreferences.setAppearanceMode(mode) }
+        _state.value = if (result.isSuccess) {
+            _state.value.copy(
+                appearanceMode = mode,
+                appearanceModeError = null
+            )
+        } else {
+            _state.value.copy(
+                appearanceModeError = "Appearance preference could not be saved."
+            )
+        }
+    }
+
+    fun appVersionName(): String = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    }.getOrNull()?.takeIf(String::isNotBlank) ?: "0.1.0"
 
     fun cancelDownload() {
         if (!initialModelManagementAvailable()) return

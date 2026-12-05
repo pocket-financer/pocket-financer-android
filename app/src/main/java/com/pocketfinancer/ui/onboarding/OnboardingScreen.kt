@@ -16,10 +16,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,25 +29,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,27 +53,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.pocketfinancer.ui.theme.M3_Background
-import com.pocketfinancer.ui.theme.M3_OnPrimary
-import com.pocketfinancer.ui.theme.M3_OnSurface
-import com.pocketfinancer.ui.theme.M3_OnSurfaceVariant
-import com.pocketfinancer.ui.theme.M3_OutlineVariant
-import com.pocketfinancer.ui.theme.M3_Primary
-import com.pocketfinancer.ui.theme.M3_PrimaryContainer
-import com.pocketfinancer.ui.theme.M3_SurfaceContainerLow
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
+import com.pocketfinancer.ui.theme.AppTypography
+import com.pocketfinancer.ui.theme.DirectionBRadii
+import com.pocketfinancer.ui.theme.PocketFinancerTheme
+import com.pocketfinancer.ui.theme.RamsCounterbalanceMark
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
     onComplete: () -> Unit,
@@ -86,6 +80,7 @@ fun OnboardingScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    val colors = PocketFinancerTheme.colors
 
     LaunchedEffect(state.step) {
         if (state.step == OnboardingStep.COMPLETED) onComplete()
@@ -123,9 +118,11 @@ fun OnboardingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(M3_Background)
+            .background(colors.canvas)
+            .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = 24.dp, vertical = 20.dp)
+            .testTag("onboarding-screen"),
         contentAlignment = Alignment.Center
     ) {
         AnimatedContent(
@@ -181,174 +178,225 @@ fun OnboardingScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PrimaryCurrencyStep(
-    selectedCurrency: String,
-    onCurrencySelected: (String) -> Unit,
-    onConfirm: () -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
+internal fun CalmIntroduction(onContinue: () -> Unit) {
+    val colors = PocketFinancerTheme.colors
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("onboarding-welcome"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Lock,
-            contentDescription = null,
-            tint = M3_Primary,
-            modifier = Modifier.size(52.dp)
-        )
-        Spacer(Modifier.height(20.dp))
+        RamsCounterbalanceMark(size = 56.dp)
+        Spacer(Modifier.height(14.dp))
         Text(
-            "Choose your primary currency",
-            color = M3_OnSurface,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
+            text = "POCKET FINANCER · ON-DEVICE LEDGER",
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow
         )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "This is used only when an alert has no explicit currency. Every alert keeps an immutable snapshot of this choice.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodyLarge,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(20.dp))
-        ExposedDropdownMenuBox(
-            expanded = expanded,
-            onExpandedChange = { expanded = it }
-        ) {
-            OutlinedTextField(
-                value = selectedCurrency,
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("Primary currency") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-                modifier = Modifier.menuAnchor().fillMaxWidth()
-            )
-            ExposedDropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false }
-            ) {
-                ProcessingConfigurationRepository.SUPPORTED.sorted().forEach { currency ->
-                    DropdownMenuItem(
-                        text = { Text(currency) },
-                        onClick = {
-                            onCurrencySelected(currency)
-                            expanded = false
-                        }
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-        Button(
-            onClick = onConfirm,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = M3_Primary)
-        ) {
-            Text("Confirm $selectedCurrency", color = M3_OnPrimary)
-        }
-    }
-}
-
-@Composable
-private fun CalmIntroduction(onContinue: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .background(M3_PrimaryContainer, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = M3_Primary,
-                modifier = Modifier.size(34.dp)
-            )
-        }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
         Text(
             text = "A clear ledger from the alerts you already receive",
-            color = M3_OnSurface,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
+            color = colors.inkPrimary,
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 30.sp
+            ),
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(12.dp))
         Text(
             text = "Pocket Financer reads eligible bank and payment SMS on this device, explains what it found, and keeps saved transaction evidence encrypted locally.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodyLarge,
+            color = colors.inkMuted,
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(28.dp))
-        Button(
+        OnboardingPrimaryButton(
+            label = "Continue",
+            trailingArrow = true,
             onClick = onContinue,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = M3_Primary)
-        ) {
-            Text("Continue", color = M3_OnPrimary)
-            Spacer(Modifier.size(8.dp))
-            Icon(
-                imageVector = Icons.Rounded.ArrowForward,
-                contentDescription = null,
-                tint = M3_OnPrimary
-            )
-        }
+            modifier = Modifier.testTag("onboarding-continue-button")
+        )
     }
 }
 
 @Composable
-private fun SmsPermissionStep(
+internal fun PrimaryCurrencyStep(
+    selectedCurrency: String,
+    onCurrencySelected: (String) -> Unit,
+    onConfirm: () -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("onboarding-currency-step"),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        RamsCounterbalanceMark(size = 44.dp)
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = "STEP 1 OF 2 · CURRENCY",
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Choose your primary currency",
+            color = colors.inkPrimary,
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Used only when an alert has no explicit currency. Every alert keeps an immutable snapshot of this choice.",
+            color = colors.inkMuted,
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(22.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = colors.surface,
+            shape = RoundedCornerShape(DirectionBRadii.card),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.DropdownList) { expanded = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("onboarding-currency-picker"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "PRIMARY CURRENCY",
+                            color = colors.inkMuted,
+                            style = AppTypography.eyebrow
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = selectedCurrency,
+                            color = colors.inkPrimary,
+                            style = AppTypography.titleSmallBold
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = "Select primary currency",
+                        tint = colors.inkMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier.background(colors.surface)
+                ) {
+                    ProcessingConfigurationRepository.SUPPORTED.sorted().forEach { currency ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = currency,
+                                    color = if (currency == selectedCurrency) {
+                                        colors.vermilion
+                                    } else {
+                                        colors.inkPrimary
+                                    },
+                                    style = AppTypography.monoBodyBold
+                                )
+                            },
+                            onClick = {
+                                onCurrencySelected(currency)
+                                expanded = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+        OnboardingPrimaryButton(
+            label = "Confirm $selectedCurrency",
+            trailingArrow = false,
+            onClick = onConfirm,
+            modifier = Modifier.testTag("onboarding-confirm-currency-button")
+        )
+    }
+}
+
+@Composable
+internal fun SmsPermissionStep(
     deniedCount: Int,
     permanentlyDenied: Boolean,
     onRequestPermission: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val colors = PocketFinancerTheme.colors
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("onboarding-permissions-step"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Rounded.MarkEmailRead,
-            contentDescription = null,
-            tint = M3_Primary,
-            modifier = Modifier.size(52.dp)
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(RoundedCornerShape(DirectionBRadii.card))
+                .background(colors.surface)
+                .border(
+                    BorderStroke(DirectionBRadii.hairline, colors.rule),
+                    RoundedCornerShape(DirectionBRadii.card)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MarkEmailRead,
+                contentDescription = null,
+                tint = colors.vermilion,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = "STEP 2 OF 2 · SMS ACCESS",
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
             text = "SMS access is required",
-            color = M3_OnSurface,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold
+            color = colors.inkPrimary,
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+            textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(10.dp))
         Text(
             text = "It lets Pocket Financer discover transaction alerts and capture new eligible alerts. Personal, OTP, and promotional messages are filtered before local AI processing.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodyLarge,
+            color = colors.inkMuted,
+            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(20.dp))
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = M3_SurfaceContainerLow
-            ),
-            border = BorderStroke(
-                1.dp,
-                M3_OutlineVariant.copy(alpha = 0.35f)
-            ),
-            shape = RoundedCornerShape(16.dp)
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = colors.surface,
+            shape = RoundedCornerShape(DirectionBRadii.card),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
         ) {
             Text(
                 text = if (deniedCount == 0) {
@@ -356,43 +404,104 @@ private fun SmsPermissionStep(
                 } else {
                     "Nothing was downloaded. Grant SMS access when you are ready to continue."
                 },
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                 modifier = Modifier.padding(16.dp)
             )
         }
         Spacer(Modifier.height(24.dp))
 
         if (permanentlyDenied) {
-            Button(
+            OnboardingPrimaryButton(
+                label = "Open app settings",
+                leadingSettingsIcon = true,
                 onClick = onOpenSettings,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(vertical = 14.dp)
+                modifier = Modifier.testTag("onboarding-open-settings-button")
+            )
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(DirectionBRadii.row))
+                    .clickable(role = Role.Button, onClick = onRequestPermission),
+                color = colors.surface,
+                shape = RoundedCornerShape(DirectionBRadii.row),
+                border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
-                Icon(Icons.Rounded.Settings, contentDescription = null)
-                Spacer(Modifier.size(8.dp))
-                Text("Open app settings")
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Check permission again",
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
         } else {
-            Button(
+            OnboardingPrimaryButton(
+                label = if (deniedCount == 0) "Allow SMS access" else "Try again",
+                trailingArrow = false,
                 onClick = onRequestPermission,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(vertical = 14.dp)
-            ) {
-                Text(if (deniedCount == 0) "Allow SMS access" else "Try again")
-            }
+                modifier = Modifier.testTag("onboarding-allow-sms-button")
+            )
         }
+    }
+}
 
-        if (permanentlyDenied) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onRequestPermission,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text("Check permission again")
+@Composable
+private fun OnboardingPrimaryButton(
+    label: String,
+    trailingArrow: Boolean = false,
+    leadingSettingsIcon: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(DirectionBRadii.row))
+            .clickable(role = Role.Button, onClick = onClick),
+        color = colors.inkPrimary,
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp, horizontal = 16.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (leadingSettingsIcon) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    tint = colors.canvas,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = label,
+                color = colors.canvas,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+            )
+            if (trailingArrow) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    tint = colors.canvas,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

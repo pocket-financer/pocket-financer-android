@@ -2,17 +2,25 @@ package com.pocketfinancer.ui.transactions
 
 import android.content.Context
 import com.pocketfinancer.SlmAppFlowCoordinator
+import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
 import com.pocketfinancer.data.model.Account
+import com.pocketfinancer.data.model.SmsSourceIdentity
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
 import com.pocketfinancer.data.repository.AccountRepository
 import com.pocketfinancer.data.repository.SmsReviewRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.inference.SlmRuntimeOwner
+import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
+import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
+import com.pocketfinancer.pipeline.AutomaticSmsProcessingOwner
+import com.pocketfinancer.pipeline.AutomaticSmsProcessingStage
 import com.pocketfinancer.ui.home.HomeSyncManager
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.SyncSmsItem
 import com.pocketfinancer.ui.home.withPrivacySafeStatus
+import com.pocketfinancer.ui.onboarding.HistoricalSmsProcessingActivity
+import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -198,11 +206,226 @@ class TransactionsViewModelTest {
         )
     }
 
+    @Test
+    fun `suppresses room processing operation matching active manual telemetry while preserving distinct queued ops`() =
+        runTest(testDispatcher) {
+            val activeIdentity = SmsSourceIdentity.androidSms(
+                providerMessageId = "4201",
+                sender = "VM-HDFCBK",
+                body = "Rs 640 debited from A/c *4821",
+                sourceTimestamp = 10_000L,
+                messageType = 1
+            )
+            val activeSms = SyncSmsItem(
+                id = "manual-item-1",
+                sender = "VM-HDFCBK",
+                body = "Rs 640 debited from A/c *4821",
+                date = 10_000L,
+                sourceIdentity = activeIdentity,
+                status = "syncing"
+            )
+            val matchingOp = operation(id = "op-match", sourceId = activeIdentity.opaqueCandidateKey)
+            val distinctOp = operation(id = "op-other", sourceId = "sms_distinct_queued_source")
+
+            val syncFlow = MutableStateFlow(
+                HomeSyncState(
+                    status = HomeSyncState.Status.SYNCING,
+                    activeRunId = "run-1",
+                    queue = listOf(activeSms),
+                    currentIndex = 0,
+                    currentStageIndex = 1
+                )
+            )
+            val opsFlow = MutableStateFlow(listOf(matchingOp, distinctOp))
+
+            val viewModel = buildViewModel(
+                transactions = emptyList(),
+                syncStateFlow = syncFlow,
+                activeOperationsFlow = opsFlow
+            )
+            val collector = backgroundScope.launch { viewModel.uiState.collect() }
+            runCurrent()
+
+            assertEquals(
+                listOf("op-other"),
+                viewModel.uiState.value.processingOperations.map { it.id }
+            )
+
+            // Once manual sync settles to IDLE, any still-unsettled DB op becomes visible again.
+            syncFlow.value = HomeSyncState(status = HomeSyncState.Status.IDLE)
+            runCurrent()
+            assertEquals(
+                listOf("op-match", "op-other"),
+                viewModel.uiState.value.processingOperations.map { it.id }
+            )
+
+            collector.cancel()
+        }
+
+    @Test
+    fun `suppresses room processing operation matching active historical and automatic telemetry`() =
+        runTest(testDispatcher) {
+            val historicalOp = operation(id = "op-hist", sourceId = "hist-candidate-7")
+            val autoOp = operation(id = "op-auto", sourceId = "auto-candidate-9")
+            val queuedOp = operation(id = "op-queued", sourceId = "queued-candidate-11")
+
+            val onboardingFlow = MutableStateFlow(
+                OnboardingSyncManager.OnboardingSyncState(
+                    isRunning = true,
+                    runPurpose = OnboardingSyncManager.RunPurpose.INITIAL_SETUP,
+                    runId = "hist-run-1",
+                    activeHistoricalSms = HistoricalSmsProcessingActivity(
+                        candidateKey = "hist-candidate-7",
+                        sender = "AD-ICICIB",
+                        body = "INR 1,290 spent on Card XX9012",
+                        date = 2_000L,
+                        position = 1,
+                        total = 3
+                    )
+                )
+            )
+            val autoFlow = MutableStateFlow<AutomaticSmsProcessingActivity?>(
+                AutomaticSmsProcessingActivity(
+                    owner = AutomaticSmsProcessingOwner(
+                        candidateKey = "auto-candidate-9",
+                        claimToken = "claim-9"
+                    ),
+                    sender = "JD-SBIINB",
+                    body = "Your A/c X1104 is debited by Rs.899",
+                    date = 3_000L,
+                    stage = AutomaticSmsProcessingStage.GENERATING
+                )
+            )
+            val opsFlow = MutableStateFlow(listOf(historicalOp, autoOp, queuedOp))
+
+            val viewModel = buildViewModel(
+                transactions = emptyList(),
+                onboardingStateFlow = onboardingFlow,
+                automaticActivityFlow = autoFlow,
+                activeOperationsFlow = opsFlow
+            )
+            val collector = backgroundScope.launch { viewModel.uiState.collect() }
+            runCurrent()
+
+            assertEquals(
+                listOf("op-queued"),
+                viewModel.uiState.value.processingOperations.map { it.id }
+            )
+
+            // Terminal automatic activity no longer owns live deduplication.
+            autoFlow.value = autoFlow.value?.copy(stage = AutomaticSmsProcessingStage.SAVED)
+            runCurrent()
+            assertEquals(
+                listOf("op-auto", "op-queued"),
+                viewModel.uiState.value.processingOperations.map { it.id }
+            )
+
+            collector.cancel()
+        }
+
+    @Test
+    fun `prepareTimelineJumpToDate clears conflicting filters and sets highlighted date`() =
+        runTest(testDispatcher) {
+            val txs = listOf(
+                tx("1", 500.0, "Coffee Roasters", TransactionType.DEBIT, 3_000L, "acct-1", "HDFC ••1234"),
+                tx("2", 1_500.0, "Payroll Deposit", TransactionType.CREDIT, 2_000L, "acct-2", "ICICI ••5678")
+            )
+            val viewModel = buildViewModel(txs)
+            val collector = backgroundScope.launch { viewModel.uiState.collect() }
+            runCurrent()
+
+            // Set conflicting filters that hide tx "2"
+            viewModel.updateSegment("Debits")
+            viewModel.selectAccount("acct-1")
+            viewModel.updateSearchQuery("Coffee")
+            viewModel.updateSortOption(SortOption.AMOUNT_ASC)
+            runCurrent()
+            assertEquals(listOf("1"), viewModel.uiState.value.transactions.map { it.id })
+
+            // Jump from Home heatmap must clear all conflicting filters and highlight target date
+            viewModel.prepareTimelineJumpToDate("2026-11-29")
+            runCurrent()
+
+            val state = viewModel.uiState.value
+            assertEquals("All", state.activeSegment)
+            assertEquals("All", state.selectedAccountId)
+            assertEquals("", state.searchQuery)
+            assertEquals(SortOption.DATE_DESC, state.sortOption)
+            assertEquals("2026-11-29", state.highlightedDateIso)
+            assertEquals(listOf("1", "2"), state.transactions.map { it.id })
+
+            // Subsequent user filter interaction clears the jump highlight
+            viewModel.updateSegment("Credits")
+            runCurrent()
+            assertNull(viewModel.uiState.value.highlightedDateIso)
+
+            collector.cancel()
+        }
+
+    @Test
+    fun `timelineDateHeaderIndex accounts for optional live queued and review prefixes`() {
+        val keys = listOf("2026-12-05", "2026-12-03", "2026-11-29")
+        assertEquals(
+            4,
+            timelineDateHeaderIndex(
+                dateKeys = keys,
+                targetIsoDate = "2026-11-29",
+                hasLiveSummary = false,
+                processingCount = 0,
+                reviewCount = 0
+            )
+        )
+        // live(1) + processing(1 header + 2 rows) + single pinned review card(1) = 5 prefix items
+        assertEquals(
+            9,
+            timelineDateHeaderIndex(
+                dateKeys = keys,
+                targetIsoDate = "2026-11-29",
+                hasLiveSummary = true,
+                processingCount = 2,
+                reviewCount = 1
+            )
+        )
+        assertNull(
+            timelineDateHeaderIndex(
+                dateKeys = keys,
+                targetIsoDate = "2026-11-01",
+                hasLiveSummary = false,
+                processingCount = 0,
+                reviewCount = 0
+            )
+        )
+    }
+
+    @Test
+    fun `deleteTransaction removes transaction and clears selected state`() = runTest(testDispatcher) {
+        val original = tx("tx-del", 250.0, "Demo Shop", TransactionType.DEBIT, 1_000L, "acct-1", "HDFC")
+        val txRepo = mockk<TransactionRepository>()
+        every { txRepo.getAllByDateDesc() } returns MutableStateFlow(listOf(original))
+        coEvery { txRepo.deleteTransaction("tx-del") } returns true
+        val viewModel = buildViewModel(listOf(original), transactionRepository = txRepo)
+        viewModel.selectTransaction(original)
+
+        var deletedResult: Boolean? = null
+        viewModel.deleteTransaction("tx-del") { deletedResult = it }
+        runCurrent()
+
+        assertEquals(true, deletedResult)
+        assertNull(viewModel.selectedTransaction.value)
+    }
+
     private fun buildViewModel(
         transactions: List<Transaction>,
         transactionRepository: TransactionRepository = mockk<TransactionRepository>().apply {
             every { getAllByDateDesc() } returns MutableStateFlow(transactions)
-        }
+        },
+        syncStateFlow: MutableStateFlow<HomeSyncState> = MutableStateFlow(HomeSyncState()),
+        onboardingStateFlow: MutableStateFlow<OnboardingSyncManager.OnboardingSyncState> =
+            MutableStateFlow(OnboardingSyncManager.OnboardingSyncState()),
+        automaticActivityFlow: MutableStateFlow<AutomaticSmsProcessingActivity?> =
+            MutableStateFlow(null),
+        activeOperationsFlow: MutableStateFlow<List<SmsProcessingOperationEntity>> =
+            MutableStateFlow(emptyList())
     ): TransactionsViewModel {
         val accountRepo = mockk<AccountRepository>()
         every { accountRepo.getAll() } returns MutableStateFlow(
@@ -212,20 +435,49 @@ class TransactionsViewModelTest {
             )
         )
         val syncManager = mockk<HomeSyncManager>(relaxed = true)
-        every { syncManager.syncState } returns MutableStateFlow(HomeSyncState())
+        every { syncManager.syncState } returns syncStateFlow
+        val onboardingSyncManager = mockk<OnboardingSyncManager>(relaxed = true)
+        every { onboardingSyncManager.syncState } returns onboardingStateFlow
+        val automaticStore = mockk<AutomaticSmsProcessingActivityStore>(relaxed = true)
+        every { automaticStore.activity } returns automaticActivityFlow
         val reviewRepo = mockk<SmsReviewRepository>()
-        coEvery { reviewRepo.activeOperations() } returns emptyList()
+        coEvery { reviewRepo.activeOperations() } returns activeOperationsFlow.value
         coEvery { reviewRepo.openCases() } returns emptyList()
+        every { reviewRepo.observeActiveOperations() } returns activeOperationsFlow
+        every { reviewRepo.observeOpenCases() } returns MutableStateFlow(emptyList())
 
         return TransactionsViewModel(
             context = mockk<Context>(relaxed = true),
             transactionRepository = transactionRepository,
             accountRepository = accountRepo,
             syncManager = syncManager,
+            onboardingSyncManager = onboardingSyncManager,
+            automaticSmsProcessingActivityStore = automaticStore,
             appFlowCoordinator = SlmAppFlowCoordinator(),
             smsReviewRepository = reviewRepo
         )
     }
+
+    private fun operation(id: String, sourceId: String) = SmsProcessingOperationEntity(
+        id = id,
+        sourceId = sourceId,
+        parentOperationId = null,
+        stableEventId = "evt-$id",
+        trigger = "automatic",
+        configurationJson = "{}",
+        configurationHash = "hash",
+        contractReleaseId = "pocketfinancer.sms-pipeline/1",
+        state = "selector_started",
+        transitionSequence = 1L,
+        ownerToken = "owner",
+        ownerGeneration = 1L,
+        claimExpiresAt = null,
+        createdAt = 1_000L,
+        updatedAt = 2_000L,
+        settledAt = null,
+        settlementReceiptJson = null,
+        deletionEpoch = 0L
+    )
 
     private fun tx(
         id: String,
