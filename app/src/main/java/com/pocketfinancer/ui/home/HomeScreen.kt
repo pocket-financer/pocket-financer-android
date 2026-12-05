@@ -110,7 +110,11 @@ import com.pocketfinancer.setup.SetupImportStatus
 import com.pocketfinancer.ui.home.CashFlowHeatmapMath.resolvedCurrency
 import com.pocketfinancer.ui.model.ModelDownloadProgressPanel
 import com.pocketfinancer.ui.onboarding.HistoricalSmsProcessingActivity
+import com.pocketfinancer.ui.review.GroundedEditorDraft
+import com.pocketfinancer.ui.review.GroundedEditorEngine
+import com.pocketfinancer.ui.review.UnifiedGroundedEditorSheet
 import com.pocketfinancer.ui.smsprocessing.HomeLiveEngineStrip
+import com.pocketfinancer.ui.transactions.VerifiedLedgerReceiptSheet
 import com.pocketfinancer.ui.smsprocessing.LiveEngineActiveSummary
 import com.pocketfinancer.ui.smsprocessing.SmsPipelineCardUiModel
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
@@ -258,6 +262,10 @@ fun HomeScreen(
     var showModelDownloadConfirmation by remember { mutableStateOf(false) }
     var showHowThisWorks by remember { mutableStateOf(false) }
     var pendingBackgroundAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
+    var editDraft by remember { mutableStateOf<GroundedEditorDraft?>(null) }
+    var editBusy by remember { mutableStateOf(false) }
+    var editError by remember { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -497,12 +505,69 @@ fun HomeScreen(
             )
         }
 
-        // ── Transaction Detail Sheet ──
-        state.selectedTransaction?.let { tx ->
-            HomeTransactionDetailSheet(
-                transaction = tx,
+        // ── Verified Ledger Receipt Sheet (Shared with Transactions) ──
+        val selectedHomeTx = state.selectedTransaction
+        if (selectedHomeTx != null && editingTransaction == null) {
+            VerifiedLedgerReceiptSheet(
+                transaction = selectedHomeTx,
+                accounts = state.accounts,
                 primaryCurrency = state.primaryCurrency,
+                onEdit = {
+                    editingTransaction = selectedHomeTx
+                    editDraft = GroundedEditorEngine.seedForEdit(
+                        transaction = selectedHomeTx,
+                        accounts = state.accounts,
+                        primaryCurrency = state.primaryCurrency
+                    )
+                    editError = null
+                },
+                onDelete = {
+                    viewModel.deleteTransaction(selectedHomeTx.id)
+                },
                 onDismiss = { viewModel.selectTransaction(null) }
+            )
+        }
+
+        // ── Unified 4-Field Grounded Editor (Edit Mode) ──
+        val activeEditTx = editingTransaction
+        val activeEditDraft = editDraft
+        if (activeEditTx != null && activeEditDraft != null) {
+            UnifiedGroundedEditorSheet(
+                draft = activeEditDraft,
+                accounts = state.accounts,
+                isBusy = editBusy,
+                errorMessage = editError,
+                onDraftChange = {
+                    editDraft = it
+                    editError = null
+                },
+                onSecondaryAction = {
+                    editingTransaction = null
+                    editDraft = null
+                    editError = null
+                },
+                onPrimaryAction = {
+                    editBusy = true
+                    editError = null
+                    viewModel.saveGroundedEdit(
+                        original = activeEditTx,
+                        draft = activeEditDraft
+                    ) { ok, err ->
+                        editBusy = false
+                        if (ok) {
+                            editingTransaction = null
+                            editDraft = null
+                            editError = null
+                        } else {
+                            editError = err
+                        }
+                    }
+                },
+                onDismiss = {
+                    editingTransaction = null
+                    editDraft = null
+                    editError = null
+                }
             )
         }
     }

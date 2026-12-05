@@ -3,36 +3,42 @@ package com.pocketfinancer.ui.transactions
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.pocketfinancer.data.model.Transaction
-import com.pocketfinancer.data.model.TransactionType
-import com.pocketfinancer.data.model.Account
-import com.pocketfinancer.data.repository.TransactionRepository
-import com.pocketfinancer.data.repository.AccountRepository
-import com.pocketfinancer.data.repository.SmsReviewRepository
+import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
+import com.pocketfinancer.data.model.Account
+import com.pocketfinancer.data.model.Transaction
+import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.AccountRepository
+import com.pocketfinancer.data.repository.SmsReviewRepository
+import com.pocketfinancer.data.repository.TransactionRepository
+import com.pocketfinancer.inference.SlmRuntimeOwner
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
+import com.pocketfinancer.pipeline.sms.SmsPrefilter
 import com.pocketfinancer.ui.home.HomeSyncManager
-import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
-import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
-import com.pocketfinancer.ui.smsprocessing.activeSmsPipelineItem
-import com.pocketfinancer.ui.smsprocessing.isActiveInLiveEngine
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.SyncService
 import com.pocketfinancer.ui.home.SyncSmsItem
 import com.pocketfinancer.ui.home.activeHistoricalSmsForHome
 import com.pocketfinancer.ui.home.hasDiagnosticSourceEvidence
 import com.pocketfinancer.ui.home.historicalImportIsRunning
+import com.pocketfinancer.ui.home.manualSmsOperationIsRunning
 import com.pocketfinancer.ui.home.manualSyncPreDispatchRejectionMessage
 import com.pocketfinancer.ui.home.manualSyncPresentationState
 import com.pocketfinancer.ui.home.sanitizedManualSyncState
 import com.pocketfinancer.ui.home.showManualSyncStopRejectionFeedback
-import com.pocketfinancer.pipeline.sms.SmsPrefilter
-import com.pocketfinancer.inference.SlmRuntimeOwner
-import com.pocketfinancer.SlmAppFlowCoordinator
+import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
+import com.pocketfinancer.ui.review.GroundedEditorDraft
+import com.pocketfinancer.ui.review.GroundedEditorEngine
+import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
+import com.pocketfinancer.ui.smsprocessing.activeSmsPipelineItem
+import com.pocketfinancer.ui.smsprocessing.isActiveInLiveEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Locale
+import java.util.UUID
+import javax.inject.Inject
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,7 +50,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import javax.inject.Inject
 
 enum class SortOption {
     DATE_DESC,   // Newest First (Default)
@@ -55,10 +60,14 @@ enum class SortOption {
 
 data class TransactionsUiState(
     val transactions: List<Transaction> = emptyList(),
+    val timelineGroups: List<TimelineDayGroup> = emptyList(),
     val activeSegment: String = "All",
+    val directionFilter: TimelineDirectionFilter = TimelineDirectionFilter.ALL,
     val selectedTransaction: Transaction? = null,
     val accounts: List<Account> = emptyList(),
-    val selectedAccountId: String = "All",
+    val selectedAccountId: String = TIMELINE_ALL_ACCOUNTS_FILTER,
+    val hasUnassignedAccounts: Boolean = false,
+    val primaryCurrency: String = "INR",
     val syncState: HomeSyncState = HomeSyncState(),
     val searchQuery: String = "",
     val sortOption: SortOption = SortOption.DATE_DESC,
@@ -176,15 +185,37 @@ class TransactionsViewModel @Inject constructor(
         val reviews = flowsArray[9] as List<SmsReviewCaseEntity>
         val highlightedDate = flowsArray[10] as String?
 
-        val filteredBySegment = when (segment) {
-            "Debits" -> txs.filter { it.type == TransactionType.DEBIT }
-            "Credits" -> txs.filter { it.type == TransactionType.CREDIT }
-            else -> txs
+        val directionFilter = TimelineDirectionFilter.fromLegacySegment(segment)
+        val primaryCurrency = runCatching {
+            context.getSharedPreferences(".app_settings", Context.MODE_PRIVATE)
+                .getString("primary_currency_code", null)
+                ?.trim()
+                ?.uppercase(Locale.ROOT)
+                ?.takeIf(String::isNotBlank)
+        }.getOrNull() ?: "INR"
+
+        val hasUnassigned = TimelineLedgerMath.hasUnassignedTransactions(txs, accountsList)
+        val timelineGroups = TimelineLedgerMath.filterAndGroup(
+            transactions = txs,
+            directionFilter = directionFilter,
+            selectedAccountFilter = selectedAccId,
+            searchQuery = query,
+            accounts = accountsList,
+            primaryCurrency = primaryCurrency
+        )
+
+        val knownIds = accountsList.map { it.id }.toSet()
+        val filteredBySegment = when (directionFilter) {
+            TimelineDirectionFilter.OUT -> txs.filter { it.type == TransactionType.DEBIT }
+            TimelineDirectionFilter.IN -> txs.filter { it.type == TransactionType.CREDIT }
+            TimelineDirectionFilter.ALL -> txs
         }
-        val filteredByAccount = if (selectedAccId == "All") {
-            filteredBySegment
-        } else {
-            filteredBySegment.filter { it.accountId == selectedAccId }
+        val filteredByAccount = when (selectedAccId) {
+            TIMELINE_ALL_ACCOUNTS_FILTER -> filteredBySegment
+            TIMELINE_UNASSIGNED_ACCOUNT_FILTER -> filteredBySegment.filter {
+                TimelineLedgerMath.isUnassigned(it, knownIds)
+            }
+            else -> filteredBySegment.filter { it.accountId == selectedAccId }
         }
 
         val filteredBySearch = if (query.isBlank()) {
@@ -206,10 +237,14 @@ class TransactionsViewModel @Inject constructor(
 
         TransactionsUiState(
             transactions = sortedTransactions,
+            timelineGroups = timelineGroups,
             activeSegment = segment,
+            directionFilter = directionFilter,
             selectedTransaction = selected,
             accounts = accountsList,
             selectedAccountId = selectedAccId,
+            hasUnassignedAccounts = hasUnassigned,
+            primaryCurrency = primaryCurrency,
             syncState = syncState,
             searchQuery = query,
             sortOption = sort,
@@ -229,6 +264,15 @@ class TransactionsViewModel @Inject constructor(
         _activeSegment.value = segment
     }
 
+    fun updateDirectionFilter(filter: TimelineDirectionFilter) {
+        _highlightedDateIso.value = null
+        _activeSegment.value = when (filter) {
+            TimelineDirectionFilter.ALL -> "All"
+            TimelineDirectionFilter.OUT -> "Debits"
+            TimelineDirectionFilter.IN -> "Credits"
+        }
+    }
+
     fun selectTransaction(transaction: Transaction?) {
         _selectedTransaction.value = transaction
     }
@@ -246,6 +290,163 @@ class TransactionsViewModel @Inject constructor(
     fun updateSortOption(option: SortOption) {
         _highlightedDateIso.value = null
         _sortOption.value = option
+    }
+
+    fun triggerRecentSync() {
+        val reservationId = syncManager.withSmsOperationStartBoundary {
+            if (
+                onboardingSyncManager.syncState.value.isRunning ||
+                manualSmsOperationIsRunning(
+                    state = syncManager.syncState.value,
+                    startPending = syncManager.manualOperationReservation.value != null
+                )
+            ) {
+                null
+            } else {
+                syncManager.tryReserveServiceStart()
+            }
+        } ?: return
+
+        val started = try {
+            SyncService.start(context, reservationId)
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (!started) {
+            syncManager.acknowledgeServiceStart(
+                runId = reservationId,
+                accepted = false
+            )
+            android.widget.Toast.makeText(
+                context,
+                "SMS processing did not start. Please try again.",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun saveGroundedEdit(
+        original: Transaction,
+        draft: GroundedEditorDraft,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val merchant = draft.resolvedMerchant().trim()
+        val direction = draft.direction
+        val currency = draft.currencyCode.trim().uppercase(Locale.ROOT).ifBlank { "INR" }
+        val amountText = GroundedEditorEngine.formatAmountForProjection(
+            draft.resolvedAmountText(),
+            currency
+        )
+        if (merchant.isEmpty()) {
+            onResult(false, "Select or type a merchant name.")
+            return
+        }
+        if (amountText == null) {
+            onResult(false, "Select or type a valid positive amount.")
+            return
+        }
+        if (direction == null) {
+            onResult(false, "Select Debit or Credit.")
+            return
+        }
+
+        viewModelScope.launch {
+            val outcome = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    val accounts = accountRepository.getAllOnce()
+                    val accountRef = draft.resolvedAccountReference(accounts)
+                    val resolvedAccountId = when {
+                        draft.manualAccountReference.isNotBlank() -> {
+                            val ref = draft.manualAccountReference.trim()
+                            GroundedEditorEngine.matchAccount(ref, accounts)?.id
+                                ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
+                                    name = ref,
+                                    bank = "Unknown Bank",
+                                    type = "bank"
+                                ).id
+                        }
+                        draft.accountTokenIndices.isNotEmpty() -> {
+                            GroundedEditorEngine.matchAccount(accountRef, accounts)?.id
+                                ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
+                                    name = accountRef,
+                                    bank = "Unknown Bank",
+                                    type = "bank"
+                                ).id
+                        }
+                        !draft.selectedAccountId.isNullOrBlank() &&
+                            accounts.any { it.id == draft.selectedAccountId } -> draft.selectedAccountId
+                        accounts.any { it.id == original.accountId } -> original.accountId
+                        accountRef.isNotBlank() -> {
+                            @Suppress("DEPRECATION") accountRepository.getOrCreate(
+                                name = accountRef,
+                                bank = "Unknown Bank",
+                                type = "bank"
+                            ).id
+                        }
+                        else -> accounts.firstOrNull()?.id ?: original.accountId
+                    }
+
+                    val existingFormattedAmount = GroundedEditorEngine.formatEditableAmount(
+                        original.amount,
+                        original.currencyCode?.uppercase(Locale.ROOT) ?: currency
+                    )
+                    val unchanged =
+                        merchant == original.merchant &&
+                            amountText == existingFormattedAmount &&
+                            currency == (original.currencyCode?.uppercase(Locale.ROOT) ?: currency) &&
+                            direction == original.type &&
+                            resolvedAccountId == original.accountId
+                    if (unchanged) {
+                        return@withLedgerEditAdmission original
+                    }
+
+                    transactionRepository.editProjection(
+                        TransactionRepository.ProjectionEditCommand(
+                            actionId = UUID.randomUUID().toString(),
+                            transactionId = original.id,
+                            expectedRevisionId = original.currentRevisionId,
+                            amountText = amountText,
+                            currencyCode = currency,
+                            merchant = merchant,
+                            type = direction,
+                            accountId = resolvedAccountId
+                        )
+                    ).transaction
+                }
+            }
+
+            val updated = outcome.getOrNull()
+            if (updated != null) {
+                if (_selectedTransaction.value?.id == original.id) {
+                    _selectedTransaction.value = updated
+                }
+                onResult(true, null)
+            } else {
+                onResult(
+                    false,
+                    outcome.exceptionOrNull()?.message
+                        ?: "Could not save changes. Check that the fields are valid."
+                )
+            }
+        }
+    }
+
+    fun deleteTransaction(
+        transactionId: String,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val deleted = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    transactionRepository.deleteTransaction(transactionId)
+                } ?: false
+            }.getOrDefault(false)
+            if (deleted && _selectedTransaction.value?.id == transactionId) {
+                _selectedTransaction.value = null
+            }
+            onResult(deleted)
+        }
     }
 
     /**

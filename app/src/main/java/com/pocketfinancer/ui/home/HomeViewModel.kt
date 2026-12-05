@@ -35,7 +35,10 @@ import com.pocketfinancer.ui.onboarding.OnboardingStep
 import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
 import com.pocketfinancer.ui.onboarding.HistoricalSmsProcessingActivity
 import com.pocketfinancer.ui.onboarding.withoutHistoricalSmsActivity
+import com.pocketfinancer.ui.review.GroundedEditorDraft
+import com.pocketfinancer.ui.review.GroundedEditorEngine
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
+import com.pocketfinancer.ui.transactions.withLedgerEditAdmission
 import java.util.Calendar
 import javax.inject.Inject
 
@@ -86,7 +89,8 @@ data class HomeUiState(
     val primaryCurrencyConfirmed: Boolean = true,
     val heatmapState: CashFlowHeatmapState = CashFlowHeatmapState(),
     val monthlyStatement: MonthlyStatementData? = null,
-    val selectedTransaction: Transaction? = null
+    val selectedTransaction: Transaction? = null,
+    val accounts: List<Account> = emptyList()
 )
 
 /**
@@ -642,7 +646,8 @@ class HomeViewModel @Inject constructor(
             primaryCurrencyConfirmed = primaryCurrencyConfirmed,
             heatmapState = heatmapState,
             monthlyStatement = monthlyStatement,
-            selectedTransaction = hmInputs.selectedTransaction
+            selectedTransaction = hmInputs.selectedTransaction,
+            accounts = hmInputs.accounts
         )
     }.stateIn(
         scope = viewModelScope,
@@ -699,6 +704,122 @@ class HomeViewModel @Inject constructor(
 
     fun selectTransaction(transaction: Transaction?) {
         _selectedTransaction.value = transaction
+    }
+
+    fun saveGroundedEdit(
+        original: Transaction,
+        draft: GroundedEditorDraft,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val merchant = draft.resolvedMerchant().trim()
+        val direction = draft.direction
+        val currency = draft.currencyCode.trim().uppercase(java.util.Locale.ROOT).ifBlank { "INR" }
+        val amountText = GroundedEditorEngine.formatAmountForProjection(
+            draft.resolvedAmountText(),
+            currency
+        )
+        if (merchant.isEmpty()) {
+            onResult(false, "Select or type a merchant name.")
+            return
+        }
+        if (amountText == null) {
+            onResult(false, "Select or type a valid positive amount.")
+            return
+        }
+        if (direction == null) {
+            onResult(false, "Select Debit or Credit.")
+            return
+        }
+
+        viewModelScope.launch {
+            val outcome = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    val accounts = accountRepository.getAllOnce()
+                    val accountRef = draft.resolvedAccountReference(accounts)
+                    val resolvedAccountId = when {
+                        draft.manualAccountReference.isNotBlank() -> {
+                            val ref = draft.manualAccountReference.trim()
+                            GroundedEditorEngine.matchAccount(ref, accounts)?.id
+                                ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
+                                    name = ref,
+                                    bank = "Unknown Bank",
+                                    type = "bank"
+                                ).id
+                        }
+                        draft.accountTokenIndices.isNotEmpty() -> {
+                            GroundedEditorEngine.matchAccount(accountRef, accounts)?.id
+                                ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
+                                    name = accountRef,
+                                    bank = "Unknown Bank",
+                                    type = "bank"
+                                ).id
+                        }
+                        !draft.selectedAccountId.isNullOrBlank() &&
+                            accounts.any { it.id == draft.selectedAccountId } -> draft.selectedAccountId
+                        accounts.any { it.id == original.accountId } -> original.accountId
+                        else -> accounts.firstOrNull()?.id ?: original.accountId
+                    }
+
+                    val existingFormattedAmount = GroundedEditorEngine.formatEditableAmount(
+                        original.amount,
+                        original.currencyCode?.uppercase(java.util.Locale.ROOT) ?: currency
+                    )
+                    val unchanged =
+                        merchant == original.merchant &&
+                            amountText == existingFormattedAmount &&
+                            currency == (original.currencyCode?.uppercase(java.util.Locale.ROOT) ?: currency) &&
+                            direction == original.type &&
+                            resolvedAccountId == original.accountId
+                    if (unchanged) {
+                        return@withLedgerEditAdmission original
+                    }
+
+                    transactionRepository.editProjection(
+                        TransactionRepository.ProjectionEditCommand(
+                            actionId = java.util.UUID.randomUUID().toString(),
+                            transactionId = original.id,
+                            expectedRevisionId = original.currentRevisionId,
+                            amountText = amountText,
+                            currencyCode = currency,
+                            merchant = merchant,
+                            type = direction,
+                            accountId = resolvedAccountId
+                        )
+                    ).transaction
+                }
+            }
+
+            val updated = outcome.getOrNull()
+            if (updated != null) {
+                if (_selectedTransaction.value?.id == original.id) {
+                    _selectedTransaction.value = updated
+                }
+                onResult(true, null)
+            } else {
+                onResult(
+                    false,
+                    outcome.exceptionOrNull()?.message
+                        ?: "Could not save changes. Check that the fields are valid."
+                )
+            }
+        }
+    }
+
+    fun deleteTransaction(
+        transactionId: String,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val deleted = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    transactionRepository.deleteTransaction(transactionId)
+                } ?: false
+            }.getOrDefault(false)
+            if (deleted && _selectedTransaction.value?.id == transactionId) {
+                _selectedTransaction.value = null
+            }
+            onResult(deleted)
+        }
     }
 
     fun checkForUnsynced() {

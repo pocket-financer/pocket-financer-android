@@ -1,25 +1,29 @@
 package com.pocketfinancer.ui.review
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,14 +32,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pocketfinancer.data.repository.SmsReviewAction
 import com.pocketfinancer.ui.smsprocessing.DecisionTraceTimeline
-import org.json.JSONObject
+import com.pocketfinancer.ui.theme.AppTypography
+import com.pocketfinancer.ui.theme.DirectionBRadii
+import com.pocketfinancer.ui.theme.PocketFinancerTheme
 import org.json.JSONArray
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,22 +56,66 @@ fun ReviewDetailScreen(
     viewModel: ReviewViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val colors = PocketFinancerTheme.colors
     LaunchedEffect(reviewCaseId) { viewModel.loadDetails(reviewCaseId) }
     LaunchedEffect(state.actionCompleted) { if (state.actionCompleted) onFinished() }
-    Scaffold(topBar = { TopAppBar(title = { Text("Review saved alert") }) }) { padding ->
+
+    Scaffold(
+        containerColor = colors.canvas,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.canvas)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = "Review saved alert",
+                        color = colors.inkPrimary,
+                        style = AppTypography.titleSmallBold.copy(fontSize = 17.sp)
+                    )
+                    Text(
+                        text = "GROUNDED EVIDENCE VERIFICATION",
+                        color = colors.inkMuted,
+                        style = AppTypography.eyebrow
+                    )
+                }
+                HorizontalDivider(
+                    thickness = DirectionBRadii.hairline,
+                    color = colors.rule
+                )
+            }
+        }
+    ) { padding ->
         val details = state.details
         if (state.loading && details == null) {
             Column(
-                Modifier.fillMaxSize().padding(padding),
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
-            ) { CircularProgressIndicator() }
+            ) {
+                CircularProgressIndicator(color = colors.vermilion)
+            }
             return@Scaffold
         }
         if (details == null) {
-            Text(state.error ?: "Review is unavailable.", Modifier.padding(padding).padding(24.dp))
+            Text(
+                text = state.error ?: "Review is unavailable.",
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .padding(padding)
+                    .padding(24.dp)
+            )
             return@Scaffold
         }
+
         if (
             details.operation.contractReleaseId == "native-integration-v4" ||
             details.operation.contractReleaseId in setOf(
@@ -85,12 +140,25 @@ fun ReviewDetailScreen(
                 )
             } else {
                 Column(
-                    Modifier.fillMaxSize().padding(padding).padding(24.dp),
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("The on-device result could not be verified")
-                    Text("Nothing can be saved from this result. Retry local extraction or mark the alert as not a transaction.")
-                    OutlinedButton(
+                    Text(
+                        text = "The on-device result could not be verified",
+                        color = colors.inkPrimary,
+                        style = AppTypography.titleSmallBold
+                    )
+                    Text(
+                        text = "Nothing can be saved from this result. Retry local extraction or mark the alert as not a transaction.",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    DirectionBReviewActionButton(
+                        label = "Retry extraction",
+                        primary = true,
                         enabled = !state.loading,
                         onClick = {
                             viewModel.resolve(
@@ -98,16 +166,22 @@ fun ReviewDetailScreen(
                                 retryConfiguration = "current"
                             )
                         }
-                    ) { Text("Retry extraction") }
-                    TextButton(
+                    )
+                    DirectionBReviewActionButton(
+                        label = "Not a Transaction",
+                        primary = false,
                         enabled = !state.loading,
                         onClick = { viewModel.resolve(SmsReviewAction.REJECT) }
-                    ) { Text("Not a transaction") }
-                    state.error?.let { Text(it) }
+                    )
+                    state.error?.let {
+                        Text(it, color = colors.vermilion, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
             return@Scaffold
         }
+
+        // Legacy fallback contract (pre-v4) styled in Direction B tokens
         val proposal = remember(details.reconstructedResult?.semanticResultJson) {
             details.reconstructedResult?.semanticResultJson?.let(::JSONObject)
         }
@@ -138,85 +212,171 @@ fun ReviewDetailScreen(
             mutableStateOf(
                 draft["occurred_at_epoch_ms"]?.toString()
                     ?: proposal?.takeIf { it.has("occurred_at_epoch_ms") && !it.isNull("occurred_at_epoch_ms") }
-                    ?.getLong("occurred_at_epoch_ms")?.toString().orEmpty()
+                        ?.getLong("occurred_at_epoch_ms")?.toString().orEmpty()
             )
         }
         var accountId by remember(details.reviewCase.draftJson) {
             mutableStateOf(draft["account_id"] as? String ?: "")
         }
         var accountMenu by remember { mutableStateOf(false) }
+
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(details.source.rawMessage)
-            Text("Original alert evidence is stored locally and protected.")
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.surface,
+                shape = RoundedCornerShape(DirectionBRadii.card),
+                border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                Text(
+                    text = details.source.rawMessage,
+                    color = colors.inkPrimary,
+                    style = AppTypography.monoBody,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+            Text(
+                text = "Original alert evidence is stored locally and protected.",
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall
+            )
             DecisionTraceTimeline(details.trace)
-            OutlinedTextField(amount, { amount = it }, label = { Text("Exact amount (minor units)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(currency, { currency = it.uppercase() }, label = { Text("Currency") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(direction, { direction = it.lowercase() }, label = { Text("Direction") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(counterparty, { counterparty = it }, label = { Text("Counterparty") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(occurredAt, { occurredAt = it }, label = { Text("Transaction time (epoch ms)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                amount,
+                { amount = it },
+                label = { Text("Exact amount (minor units)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                currency,
+                { currency = it.uppercase() },
+                label = { Text("Currency") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                direction,
+                { direction = it.lowercase() },
+                label = { Text("Direction") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                counterparty,
+                { counterparty = it },
+                label = { Text("Counterparty") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                occurredAt,
+                { occurredAt = it },
+                label = { Text("Transaction time (epoch ms)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
             ExposedDropdownMenuBox(expanded = accountMenu, onExpandedChange = { accountMenu = it }) {
                 OutlinedTextField(
-                    details.accounts.firstOrNull { it.id == accountId }?.name.orEmpty(), {},
-                    readOnly = true, label = { Text("Owned account") },
+                    details.accounts.firstOrNull { it.id == accountId }?.name.orEmpty(),
+                    {},
+                    readOnly = true,
+                    label = { Text("Owned account") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(accountMenu) },
-                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                    modifier = Modifier
+                        .menuAnchor()
+                        .fillMaxWidth()
                 )
                 ExposedDropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
                     details.accounts.forEach { account ->
-                        DropdownMenuItem(text = { Text(account.name) }, onClick = {
-                            accountId = account.id
-                            accountMenu = false
-                        })
+                        DropdownMenuItem(
+                            text = { Text(account.name) },
+                            onClick = {
+                                accountId = account.id
+                                accountMenu = false
+                            }
+                        )
                     }
                 }
             }
-            Button(
+            DirectionBReviewActionButton(
+                label = "Save Grounded Entry",
+                primary = true,
+                enabled = !state.loading &&
+                    amount.toLongOrNull()?.let { it > 0 } == true &&
+                    currency.isNotBlank() &&
+                    direction in setOf("debit", "credit") &&
+                    counterparty.isNotBlank() &&
+                    accountId.isNotBlank() &&
+                    occurredAt.toLongOrNull() != null,
                 onClick = {
                     viewModel.resolve(
                         SmsReviewAction.CORRECT,
                         ReviewCorrectionInput(amount, currency, direction, counterparty, accountId, occurredAt)
                     )
-                },
-                enabled = !state.loading && amount.toLongOrNull()?.let { it > 0 } == true &&
-                    currency.isNotBlank() && direction in setOf("debit", "credit") &&
-                    counterparty.isNotBlank() && accountId.isNotBlank() && occurredAt.toLongOrNull() != null,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Apply correction and add transaction") }
-            OutlinedButton(
+                }
+            )
+            DirectionBReviewActionButton(
+                label = "Save draft",
+                primary = false,
+                enabled = !state.loading,
                 onClick = {
                     viewModel.resolve(
                         SmsReviewAction.SAVE_DRAFT,
-                        ReviewCorrectionInput(
-                            amount,
-                            currency,
-                            direction,
-                            counterparty,
-                            accountId,
-                            occurredAt
-                        )
+                        ReviewCorrectionInput(amount, currency, direction, counterparty, accountId, occurredAt)
                     )
-                },
+                }
+            )
+            DirectionBReviewActionButton(
+                label = "Not a Transaction",
+                primary = false,
                 enabled = !state.loading,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Save draft") }
-            OutlinedButton(
-                onClick = { viewModel.resolve(SmsReviewAction.CONFIRM) },
-                enabled = !state.loading && details.reconstructedResult != null,
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Confirm grounded proposal") }
-            TextButton(enabled = !state.loading, onClick = { viewModel.resolve(SmsReviewAction.RETRY, retryConfiguration = "original") }) {
-                Text("Retry with original settings")
+                onClick = { viewModel.resolve(SmsReviewAction.REJECT) }
+            )
+            state.error?.let {
+                Text(it, color = colors.vermilion, style = MaterialTheme.typography.bodySmall)
             }
-            TextButton(enabled = !state.loading, onClick = { viewModel.resolve(SmsReviewAction.RETRY, retryConfiguration = "current") }) {
-                Text("Retry with current settings")
-            }
-            TextButton(enabled = !state.loading, onClick = { viewModel.resolve(SmsReviewAction.REJECT) }) { Text("Reject alert") }
-            state.error?.let { Text(it) }
+        }
+    }
+}
+
+@Composable
+private fun DirectionBReviewActionButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(DirectionBRadii.row))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        color = if (primary) colors.inkPrimary else colors.surface,
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        border = if (primary) null else BorderStroke(DirectionBRadii.hairline, colors.rule),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (primary) colors.canvas else colors.inkPrimary,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium
+                )
+            )
         }
     }
 }

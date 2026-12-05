@@ -375,9 +375,9 @@ class TransactionsViewModelTest {
                 reviewCount = 0
             )
         )
-        // live(1) + processing(1 header + 2 rows) + review(1 header + 1 row) = 6 prefix items
+        // live(1) + processing(1 header + 2 rows) + single pinned review card(1) = 5 prefix items
         assertEquals(
-            10,
+            9,
             timelineDateHeaderIndex(
                 dateKeys = keys,
                 targetIsoDate = "2026-11-29",
@@ -395,6 +395,23 @@ class TransactionsViewModelTest {
                 reviewCount = 0
             )
         )
+    }
+
+    @Test
+    fun `deleteTransaction removes transaction and clears selected state`() = runTest(testDispatcher) {
+        val original = tx("tx-del", 250.0, "Demo Shop", TransactionType.DEBIT, 1_000L, "acct-1", "HDFC")
+        val txRepo = mockk<TransactionRepository>()
+        every { txRepo.getAllByDateDesc() } returns MutableStateFlow(listOf(original))
+        coEvery { txRepo.deleteTransaction("tx-del") } returns true
+        val viewModel = buildViewModel(listOf(original), transactionRepository = txRepo)
+        viewModel.selectTransaction(original)
+
+        var deletedResult: Boolean? = null
+        viewModel.deleteTransaction("tx-del") { deletedResult = it }
+        runCurrent()
+
+        assertEquals(true, deletedResult)
+        assertNull(viewModel.selectedTransaction.value)
     }
 
     private fun buildViewModel(
