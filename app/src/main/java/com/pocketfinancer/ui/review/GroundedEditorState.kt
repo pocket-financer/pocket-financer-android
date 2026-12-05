@@ -135,7 +135,7 @@ data class GroundedEditorDraft(
         GroundedField.MERCHANT -> resolvedMerchant().ifBlank { "Tap words" }
         GroundedField.AMOUNT -> {
             val tapped = amountTokenIndices.mapNotNull { tokens.getOrNull(it)?.text }.joinToString(" ").trim()
-            manualAmount.trim().ifEmpty { tapped }.ifBlank { "Tap word" }
+            manualAmount.trim().ifEmpty { tapped }.ifBlank { "Tap words" }
         }
         GroundedField.DIRECTION -> {
             val dirLabel = when (direction) {
@@ -146,7 +146,7 @@ data class GroundedEditorDraft(
             val word = directionTokenIndices.mapNotNull { tokens.getOrNull(it)?.text }.joinToString(" ").trim()
             if (word.isNotEmpty()) "$dirLabel · “$word”" else dirLabel
         }
-        GroundedField.ACCOUNT -> resolvedAccountReference(accounts).ifBlank { "Tap word" }
+        GroundedField.ACCOUNT -> resolvedAccountReference(accounts).ifBlank { "Tap words" }
     }
 
     fun canSubmitReview(): Boolean {
@@ -239,9 +239,8 @@ object GroundedEditorEngine {
 
     /**
      * Toggles [tokenIndex] for the active field, unassigning it from any other field first.
-     * - Merchant: multi-word toggleable (sorted ascending)
-     * - Amount / Direction / Account: single-word toggleable
-     * - Direction: infers DEBIT/CREDIT automatically from tapped wording when recognizable
+     * - Merchant (Counterparty), Amount, and Account: multi-word toggleable (sorted ascending)
+     * - Direction: single-word toggleable, inferring DEBIT/CREDIT automatically when recognizable
      */
     fun tapToken(
         draft: GroundedEditorDraft,
@@ -273,8 +272,11 @@ object GroundedEditorEngine {
             }
 
             GroundedField.AMOUNT -> {
-                val already = tokenIndex in amount
-                amount = if (already) emptyList() else listOf(tokenIndex)
+                amount = if (tokenIndex in amount) {
+                    amount.filterNot { it == tokenIndex }
+                } else {
+                    (amount + tokenIndex).sorted()
+                }
                 manualAmount = ""
             }
 
@@ -289,13 +291,20 @@ object GroundedEditorEngine {
             }
 
             GroundedField.ACCOUNT -> {
-                val already = tokenIndex in account
-                account = if (already) emptyList() else listOf(tokenIndex)
+                account = if (tokenIndex in account) {
+                    account.filterNot { it == tokenIndex }
+                } else {
+                    (account + tokenIndex).sorted()
+                }
                 manualAccountReference = ""
-                if (!already) {
-                    matchAccount(token.text, accounts)?.let { matched ->
-                        selectedAccountId = matched.id
-                    }
+                val joinedAccountText = account
+                    .mapNotNull { draft.tokens.getOrNull(it)?.text }
+                    .joinToString(" ")
+                    .trim()
+                selectedAccountId = if (joinedAccountText.isNotEmpty()) {
+                    matchAccount(joinedAccountText, accounts)?.id
+                } else {
+                    null
                 }
             }
         }
@@ -472,13 +481,12 @@ object GroundedEditorEngine {
             }
         }
 
-        val amountIdx = matchingTokenIndices(tokens, amountSpan).take(1)
+        val amountIdx = matchingTokenIndices(tokens, amountSpan)
         val dirIdx = matchingTokenIndices(tokens, directionSpan)
             .filterNot { it in amountIdx }
             .take(1)
         val accIdx = matchingTokenIndices(tokens, accountSpan)
             .filterNot { it in amountIdx || it in dirIdx }
-            .take(1)
         val merchIdx = matchingTokenIndices(tokens, merchantSpan)
             .filterNot { it in amountIdx || it in dirIdx || it in accIdx }
 
@@ -596,19 +604,46 @@ object GroundedEditorEngine {
     }
 
     internal fun matchAccount(reference: String, accounts: List<Account>): Account? {
-        val digits = TimelineLedgerMath.extractLast4Digits(reference)
-        if (digits.isNotEmpty()) {
-            accounts.firstOrNull { acc ->
-                TimelineLedgerMath.extractLast4Digits(acc.name) == digits
-            }?.let { return it }
-        }
         val cleaned = reference.trim()
         if (cleaned.isEmpty()) return null
+        val digits = TimelineLedgerMath.extractLast4Digits(cleaned)
+        if (digits.isNotEmpty()) {
+            val digitMatches = accounts.filter { acc ->
+                TimelineLedgerMath.extractLast4Digits(acc.name) == digits
+            }
+            if (digitMatches.size == 1) return digitMatches.single()
+            if (digitMatches.size > 1) {
+                val bankFiltered = digitMatches.firstOrNull { acc ->
+                    acc.bank.isNotBlank() &&
+                        !acc.bank.equals("Unknown Bank", ignoreCase = true) &&
+                        cleaned.contains(acc.bank, ignoreCase = true)
+                }
+                if (bankFiltered != null) return bankFiltered
+                return digitMatches.first()
+            }
+        }
         return accounts.firstOrNull { acc ->
             acc.name.contains(cleaned, ignoreCase = true) ||
-                acc.bank.contains(cleaned, ignoreCase = true)
+                cleaned.contains(acc.name, ignoreCase = true) ||
+                (acc.bank.isNotBlank() &&
+                    !acc.bank.equals("Unknown Bank", ignoreCase = true) &&
+                    cleaned.contains(acc.bank, ignoreCase = true))
         }
     }
+
+    internal fun inferAccountBank(reference: String): String {
+        val knownBanks = listOf(
+            "HDFC", "ICICI", "SBI", "Axis", "Kotak", "IndusInd",
+            "Yes Bank", "IDFC", "RBL", "HSBC", "Citi", "Standard Chartered",
+            "Federal", "PNB", "BoB", "Canara", "Amex", "Paytm", "PhonePe"
+        )
+        knownBanks.firstOrNull { reference.contains(it, ignoreCase = true) }?.let { return it }
+        if (reference.contains("State Bank", ignoreCase = true)) return "SBI"
+        return "Unknown Bank"
+    }
+
+    internal fun inferAccountType(reference: String): String =
+        if (reference.contains("card", ignoreCase = true)) "credit_card" else "bank"
 
     private fun matchingTokenIndices(
         tokens: List<GroundedSourceToken>,

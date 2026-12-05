@@ -45,16 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.pocketfinancer.ui.theme.AppTypography
-import com.pocketfinancer.ui.theme.M3_Error
-import com.pocketfinancer.ui.theme.M3_ErrorContainer
-import com.pocketfinancer.ui.theme.M3_OnSurface
-import com.pocketfinancer.ui.theme.M3_OnSurfaceVariant
-import com.pocketfinancer.ui.theme.M3_OutlineVariant
-import com.pocketfinancer.ui.theme.M3_Pos
-import com.pocketfinancer.ui.theme.M3_PosContainer
-import com.pocketfinancer.ui.theme.M3_Primary
-import com.pocketfinancer.ui.theme.M3_SurfaceContainerLow
-import com.pocketfinancer.ui.theme.M3_SurfaceContainerLowest
+import com.pocketfinancer.ui.theme.DirectionBRadii
 import com.pocketfinancer.ui.theme.PocketFinancerTheme
 
 /**
@@ -69,15 +60,16 @@ fun SmsPipelineActivityCard(
     onStop: (SmsProcessingTarget) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val colors = PocketFinancerTheme.colors
     val accentColor = when (model.tone) {
-        SmsPipelineTone.PROCESSING -> Color(0xFFF2C94C)
-        SmsPipelineTone.SUCCESS -> M3_Pos
-        SmsPipelineTone.ISSUE -> M3_Error
+        SmsPipelineTone.PROCESSING -> colors.amber
+        SmsPipelineTone.SUCCESS -> colors.green
+        SmsPipelineTone.ISSUE -> colors.vermilion
     }
     val containerColor = when (model.tone) {
-        SmsPipelineTone.PROCESSING -> M3_SurfaceContainerLow
-        SmsPipelineTone.SUCCESS -> M3_PosContainer.copy(alpha = 0.20f)
-        SmsPipelineTone.ISSUE -> M3_ErrorContainer.copy(alpha = 0.14f)
+        SmsPipelineTone.PROCESSING -> colors.surface
+        SmsPipelineTone.SUCCESS -> colors.greenSoft
+        SmsPipelineTone.ISSUE -> colors.vermilionSoft
     }
 
     Card(
@@ -116,7 +108,8 @@ fun SmsPipelineActivityCard(
 
                 Spacer(modifier = Modifier.height(12.dp))
                 HorizontalDivider(
-                    color = M3_OutlineVariant.copy(alpha = 0.20f)
+                    thickness = DirectionBRadii.hairline,
+                    color = colors.rule
                 )
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -218,14 +211,14 @@ private fun PipelineHeader(
             Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = model.title,
-                color = M3_OnSurface,
+                color = PocketFinancerTheme.colors.inkPrimary,
                 style = AppTypography.titleSmallBold,
                 maxLines = if (stacked) 3 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = model.detail,
-                color = M3_OnSurfaceVariant,
+                color = PocketFinancerTheme.colors.inkMuted,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = if (stacked) 3 else 2,
                 overflow = TextOverflow.Ellipsis
@@ -264,15 +257,16 @@ private fun SourcePreview(
     source: SmsSourcePreview.Message,
     accentColor: Color
 ) {
+    val colors = PocketFinancerTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                M3_SurfaceContainerLowest.copy(alpha = 0.72f),
+                colors.surfaceRecessed,
                 RoundedCornerShape(12.dp)
             )
             .border(
-                BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.18f)),
+                BorderStroke(DirectionBRadii.hairline, colors.rule),
                 RoundedCornerShape(12.dp)
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -295,7 +289,7 @@ private fun SourcePreview(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = source.sender.ifBlank { "Unknown sender" },
-                color = M3_OnSurface,
+                color = colors.inkPrimary,
                 style = AppTypography.eyebrowBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -303,7 +297,7 @@ private fun SourcePreview(
             Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = source.body,
-                color = M3_OnSurfaceVariant,
+                color = colors.inkMuted,
                 style = AppTypography.monoBody,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
@@ -317,7 +311,7 @@ private fun PipelineStep(model: SmsPipelineCardUiModel, accentColor: Color) {
     Column {
         Text(
             text = model.stepLabel,
-            color = M3_OnSurfaceVariant.copy(alpha = 0.78f),
+            color = PocketFinancerTheme.colors.inkMuted,
             style = AppTypography.eyebrow
         )
         Text(
@@ -338,6 +332,7 @@ private fun PipelineControls(
     fillWidth: Boolean,
     stackControls: Boolean
 ) {
+    val colors = PocketFinancerTheme.colors
     val target = model.target ?: return
     val inspectControl: (@Composable (Modifier) -> Unit)? =
         if (model.inspectState == SmsInspectUiState.AVAILABLE) {
@@ -347,11 +342,11 @@ private fun PipelineControls(
                     modifier = controlModifier
                         .defaultMinSize(minHeight = 48.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = M3_Primary
+                        contentColor = colors.inkPrimary
                     ),
                     border = BorderStroke(
-                        1.dp,
-                        M3_Primary.copy(alpha = 0.28f)
+                        DirectionBRadii.hairline,
+                        colors.ruleStrong
                     )
                 ) {
                     Text(model.inspectLabel, maxLines = 2)
@@ -377,15 +372,15 @@ private fun PipelineControls(
                     modifier = controlModifier
                         .defaultMinSize(minHeight = 48.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = M3_Error,
-                        disabledContentColor = M3_OnSurfaceVariant
+                        contentColor = colors.vermilion,
+                        disabledContentColor = colors.inkMuted
                     ),
                     border = BorderStroke(
-                        1.dp,
+                        DirectionBRadii.hairline,
                         if (stopAvailable) {
-                            M3_Error.copy(alpha = 0.55f)
+                            colors.vermilion
                         } else {
-                            M3_OutlineVariant
+                            colors.rule
                         }
                     )
                 ) {

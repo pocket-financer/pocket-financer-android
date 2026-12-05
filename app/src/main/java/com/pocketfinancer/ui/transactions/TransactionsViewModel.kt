@@ -362,16 +362,16 @@ class TransactionsViewModel @Inject constructor(
                             GroundedEditorEngine.matchAccount(ref, accounts)?.id
                                 ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
                                     name = ref,
-                                    bank = "Unknown Bank",
-                                    type = "bank"
+                                    bank = GroundedEditorEngine.inferAccountBank(ref),
+                                    type = GroundedEditorEngine.inferAccountType(ref)
                                 ).id
                         }
                         draft.accountTokenIndices.isNotEmpty() -> {
                             GroundedEditorEngine.matchAccount(accountRef, accounts)?.id
                                 ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
                                     name = accountRef,
-                                    bank = "Unknown Bank",
-                                    type = "bank"
+                                    bank = GroundedEditorEngine.inferAccountBank(accountRef),
+                                    type = GroundedEditorEngine.inferAccountType(accountRef)
                                 ).id
                         }
                         !draft.selectedAccountId.isNullOrBlank() &&
@@ -380,8 +380,8 @@ class TransactionsViewModel @Inject constructor(
                         accountRef.isNotBlank() -> {
                             @Suppress("DEPRECATION") accountRepository.getOrCreate(
                                 name = accountRef,
-                                bank = "Unknown Bank",
-                                type = "bank"
+                                bank = GroundedEditorEngine.inferAccountBank(accountRef),
+                                type = GroundedEditorEngine.inferAccountType(accountRef)
                             ).id
                         }
                         else -> accounts.firstOrNull()?.id ?: original.accountId

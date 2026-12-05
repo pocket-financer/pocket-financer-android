@@ -8,42 +8,86 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.hardware.DeviceCapabilities
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.inference.DownloadOwner
-import com.pocketfinancer.ui.theme.*
+import com.pocketfinancer.inference.SlmRuntimePhase
 import com.pocketfinancer.ui.model.ModelDownloadProgressPanel
-import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
+import com.pocketfinancer.ui.theme.AppTypography
+import com.pocketfinancer.ui.theme.AppearanceMode
+import com.pocketfinancer.ui.theme.DirectionBRadii
+import com.pocketfinancer.ui.theme.PocketFinancerTheme
 
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val colors = PocketFinancerTheme.colors
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var showEraseConfirmation by rememberSaveable { mutableStateOf(false) }
+    val versionName = remember(context) { viewModel.appVersionName() }
 
     val smsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -68,80 +112,91 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        SmsAndUpdatesCard(
-            state = state,
-            onAutomaticProcessingChange = viewModel::setProcessIncomingSms,
-            onPrimaryCurrencySelected = viewModel::selectPrimaryCurrency,
-            onConfirmPrimaryCurrency = viewModel::confirmPrimaryCurrency,
-            onRequestSmsPermissions = {
-                smsPermissionLauncher.launch(
-                    arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS)
-                )
-            },
-            onRequestNotificationPermission = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            },
-            onOpenAppSettings = {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", context.packageName, null)
-                    )
-                )
+    SettingsScreenContent(
+        state = state,
+        versionName = versionName,
+        modelFilePath = viewModel.getModelFilePath(),
+        advancedExpanded = advancedExpanded,
+        onAdvancedExpandedChange = { advancedExpanded = it },
+        onPrimaryCurrencySelected = viewModel::selectPrimaryCurrency,
+        onConfirmPrimaryCurrency = viewModel::confirmPrimaryCurrency,
+        onAppearanceModeSelected = viewModel::setAppearanceMode,
+        onAutomaticProcessingChange = viewModel::setProcessIncomingSms,
+        onRequestSmsPermissions = {
+            smsPermissionLauncher.launch(
+                arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS)
+            )
+        },
+        onRequestNotificationPermission = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-        )
-        DataAndPrivacyCard(
-            state = state,
-            onErase = { showEraseConfirmation = true }
-        )
-        OnDeviceAiCard(state, viewModel)
-        AboutCard()
-        AdvancedDiagnostics(
-            expanded = advancedExpanded,
-            onExpandedChange = { advancedExpanded = it },
-            state = state,
-            viewModel = viewModel
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-    }
+        },
+        onOpenAppSettings = {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)
+                )
+            )
+        },
+        onDownloadSelectedModel = viewModel::downloadSelectedModel,
+        onCancelDownload = viewModel::cancelDownload,
+        onLoadSelectedModel = viewModel::loadSelectedModel,
+        onUnloadModel = viewModel::unloadModel,
+        onStartRecommendedUpgrade = viewModel::startRecommendedModelUpgrade,
+        onCancelRecommendedUpgrade = viewModel::cancelRecommendedModelUpgrade,
+        onRequestErase = { showEraseConfirmation = true },
+        onGbnfGrammarChange = viewModel::setGbnfGrammarEnabled,
+        onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates,
+        onRunTestSms = viewModel::runTestSms,
+        onCancelTestSms = viewModel::cancelTestSms
+    )
 
     if (showEraseConfirmation) {
         AlertDialog(
             onDismissRequest = { showEraseConfirmation = false },
-            title = { Text("Erase all local financial data?") },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkMuted,
+            title = {
+                Text(
+                    text = "Erase all local financial data?",
+                    style = AppTypography.titleSmallBold
+                )
+            },
             text = {
                 Text(
-                    "This permanently deletes transactions, accounts, retained source SMS " +
+                    text = "This permanently deletes transactions, accounts, retained source SMS " +
                         "evidence, and setup/import progress from Pocket Financer. Your " +
-                        "downloaded on-device AI model stays on this device."
+                        "downloaded on-device AI model stays on this device.",
+                    style = MaterialTheme.typography.bodySmall
                 )
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         showEraseConfirmation = false
                         viewModel.resetOnboarding {
                             (context as? Activity)?.recreate()
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = M3_Error)
+                    modifier = Modifier.testTag("settings-confirm-erase-button")
                 ) {
-                    Text("Erase data", color = Color.White)
+                    Text(
+                        text = "Erase data",
+                        color = colors.vermilion,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showEraseConfirmation = false }) {
-                    Text("Cancel")
+                    Text(
+                        text = "Cancel",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
         )
@@ -149,393 +204,687 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun SmsAndUpdatesCard(
+internal fun SettingsScreenContent(
     state: SettingsUiState,
-    onAutomaticProcessingChange: (Boolean) -> Unit,
+    versionName: String = "0.1.0",
+    modelFilePath: String = "",
+    advancedExpanded: Boolean = false,
+    onAdvancedExpandedChange: (Boolean) -> Unit = {},
+    onPrimaryCurrencySelected: (String) -> Unit = {},
+    onConfirmPrimaryCurrency: () -> Unit = {},
+    onAppearanceModeSelected: (AppearanceMode) -> Unit = {},
+    onAutomaticProcessingChange: (Boolean) -> Unit = {},
+    onRequestSmsPermissions: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
+    onDownloadSelectedModel: () -> Unit = {},
+    onCancelDownload: () -> Unit = {},
+    onLoadSelectedModel: () -> Unit = {},
+    onUnloadModel: () -> Unit = {},
+    onStartRecommendedUpgrade: () -> Unit = {},
+    onCancelRecommendedUpgrade: () -> Unit = {},
+    onRequestErase: () -> Unit = {},
+    onGbnfGrammarChange: (Boolean) -> Unit = {},
+    onStrictSpanCoordinatesChange: (Boolean) -> Unit = {},
+    onRunTestSms: () -> Unit = {},
+    onCancelTestSms: () -> Unit = {}
+) {
+    val colors = PocketFinancerTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag("settings-screen"),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        // Plain Settings Title (no buzzwords)
+        Text(
+            text = "Settings",
+            color = colors.inkPrimary,
+            style = AppTypography.titleSmallBold.copy(fontSize = 18.sp),
+            modifier = Modifier.testTag("settings-title")
+        )
+
+        // 1. CURRENCY & APPEARANCE
+        CurrencyAndAppearanceGroup(
+            state = state,
+            onPrimaryCurrencySelected = onPrimaryCurrencySelected,
+            onConfirmPrimaryCurrency = onConfirmPrimaryCurrency,
+            onAppearanceModeSelected = onAppearanceModeSelected
+        )
+
+        // 2. SMS & PERMISSIONS
+        SmsAndPermissionsGroup(
+            state = state,
+            onAutomaticProcessingChange = onAutomaticProcessingChange,
+            onRequestSmsPermissions = onRequestSmsPermissions,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onOpenAppSettings = onOpenAppSettings
+        )
+
+        // 3. ON-DEVICE AI
+        OnDeviceAiGroup(
+            state = state,
+            onDownloadSelectedModel = onDownloadSelectedModel,
+            onCancelDownload = onCancelDownload,
+            onLoadSelectedModel = onLoadSelectedModel,
+            onStartRecommendedUpgrade = onStartRecommendedUpgrade,
+            onCancelRecommendedUpgrade = onCancelRecommendedUpgrade
+        )
+
+        // 4. DATA & PRIVACY
+        DataAndPrivacyGroup(
+            state = state,
+            onErase = onRequestErase
+        )
+
+        // 5. ADVANCED DIAGNOSTICS (Collapsed by default)
+        AdvancedDiagnostics(
+            expanded = advancedExpanded,
+            onExpandedChange = onAdvancedExpandedChange
+        ) {
+            HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+            SlmProcessingCard(
+                gbnfGrammarEnabled = state.gbnfGrammarEnabled,
+                gbnfGrammarError = state.gbnfGrammarError,
+                onGbnfGrammarChange = onGbnfGrammarChange,
+                strictSpanCoordinates = state.strictSpanCoordinates,
+                strictSpanCoordinatesError = state.strictSpanCoordinatesError,
+                onStrictSpanCoordinatesChange = onStrictSpanCoordinatesChange
+            )
+            HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+            HardwareDiagnosticsSection(
+                deviceInfo = state.deviceInfo,
+                hardwareError = state.hardwareError
+            )
+            HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+            LlamaEngineDiagnosticsSection(
+                state = state,
+                modelFilePath = modelFilePath,
+                onDownloadSelectedModel = onDownloadSelectedModel,
+                onCancelDownload = onCancelDownload,
+                onLoadSelectedModel = onLoadSelectedModel,
+                onUnloadModel = onUnloadModel,
+                onRunTestSms = onRunTestSms,
+                onCancelTestSms = onCancelTestSms
+            )
+        }
+
+        // 6. ABOUT
+        AboutGroup(versionName = versionName)
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Group 1: Currency & Appearance
+// ═══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun CurrencyAndAppearanceGroup(
+    state: SettingsUiState,
     onPrimaryCurrencySelected: (String) -> Unit,
     onConfirmPrimaryCurrency: () -> Unit,
+    onAppearanceModeSelected: (AppearanceMode) -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    var currencyMenuExpanded by remember { mutableStateOf(false) }
+    val currencyChanged = state.primaryCurrency != state.confirmedPrimaryCurrency
+
+    DirectionBSettingsSection(title = "CURRENCY & APPEARANCE") {
+        // Primary Currency (Explicit two-step confirm)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Primary currency",
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                    Text(
+                        text = "Used only when an alert has no explicit currency. Existing records keep their original snapshot.",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        ),
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(DirectionBRadii.chip))
+                            .background(colors.surfaceRecessed)
+                            .border(
+                                BorderStroke(DirectionBRadii.hairline, colors.rule),
+                                RoundedCornerShape(DirectionBRadii.chip)
+                            )
+                            .clickable(role = Role.DropdownList) { currencyMenuExpanded = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("settings-currency-picker")
+                    ) {
+                        Text(
+                            text = "${state.primaryCurrency} ▾",
+                            color = colors.inkPrimary,
+                            style = AppTypography.monoBodyBold.copy(fontSize = 12.sp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = currencyMenuExpanded,
+                        onDismissRequest = { currencyMenuExpanded = false },
+                        modifier = Modifier.background(colors.surface)
+                    ) {
+                        ProcessingConfigurationRepository.SUPPORTED.sorted().forEach { currency ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = currency,
+                                        color = if (currency == state.primaryCurrency) {
+                                            colors.vermilion
+                                        } else {
+                                            colors.inkPrimary
+                                        },
+                                        style = AppTypography.monoBodyBold
+                                    )
+                                },
+                                onClick = {
+                                    onPrimaryCurrencySelected(currency)
+                                    currencyMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (currencyChanged) 1f else 0.65f)
+                    .clip(RoundedCornerShape(DirectionBRadii.row))
+                    .clickable(
+                        enabled = currencyChanged,
+                        role = Role.Button,
+                        onClick = onConfirmPrimaryCurrency
+                    )
+                    .testTag("settings-confirm-currency-button"),
+                color = if (currencyChanged) colors.inkPrimary else colors.surfaceRecessed,
+                shape = RoundedCornerShape(DirectionBRadii.row),
+                border = BorderStroke(
+                    DirectionBRadii.hairline,
+                    if (currencyChanged) colors.inkPrimary else colors.rule
+                ),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (currencyChanged) {
+                            "Confirm ${state.primaryCurrency}"
+                        } else {
+                            "Confirmed ${state.confirmedPrimaryCurrency ?: state.primaryCurrency}"
+                        },
+                        color = if (currencyChanged) colors.canvas else colors.inkMuted,
+                        style = AppTypography.monoBodyBold.copy(fontSize = 12.sp)
+                    )
+                }
+            }
+
+            state.primaryCurrencyError?.let { error ->
+                Text(
+                    text = error,
+                    color = colors.vermilion,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+
+        // Appearance Switcher (Auto | Light | Dark)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Appearance",
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                    Text(
+                        text = "Paper Light / Carbon Dark",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                AppearanceSegmentedControl(
+                    selectedMode = state.appearanceMode,
+                    onSelectMode = onAppearanceModeSelected
+                )
+            }
+            state.appearanceModeError?.let { error ->
+                Text(
+                    text = error,
+                    color = colors.vermilion,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AppearanceSegmentedControl(
+    selectedMode: AppearanceMode,
+    onSelectMode: (AppearanceMode) -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(DirectionBRadii.chip))
+            .background(colors.surfaceRecessed)
+            .border(
+                BorderStroke(DirectionBRadii.hairline, colors.rule),
+                RoundedCornerShape(DirectionBRadii.chip)
+            )
+            .padding(2.dp)
+            .testTag("settings-appearance-control"),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppearanceMode.entries.forEach { mode ->
+            val isSelected = mode == selectedMode
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isSelected) colors.surface else Color.Transparent)
+                    .clickable(role = Role.Tab) { onSelectMode(mode) }
+                    .semantics { selected = isSelected }
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .testTag("settings-appearance-${mode.name.lowercase()}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = mode.label,
+                    color = if (isSelected) colors.inkPrimary else colors.inkMuted,
+                    style = if (isSelected) AppTypography.eyebrowBold else AppTypography.eyebrow,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Group 2: SMS & Permissions
+// ═══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun SmsAndPermissionsGroup(
+    state: SettingsUiState,
+    onAutomaticProcessingChange: (Boolean) -> Unit,
     onRequestSmsPermissions: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
-    var currencyMenuExpanded by remember { mutableStateOf(false) }
-    SectionCard(title = "SMS & UPDATES") {
-        Text(
-            "Primary currency",
-            color = M3_OnSurface,
-            style = MaterialTheme.typography.titleSmall
-        )
-        Text(
-            "Used only when an alert has no explicit currency. Existing processing records keep their original setting snapshot.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
-        )
-        ExposedDropdownMenuBox(
-            expanded = currencyMenuExpanded,
-            onExpandedChange = { currencyMenuExpanded = it }
-        ) {
-            OutlinedTextField(
-                value = state.primaryCurrency,
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("Currency") },
-                trailingIcon = {
-                    ExposedDropdownMenuDefaults.TrailingIcon(currencyMenuExpanded)
-                },
-                modifier = Modifier.menuAnchor().fillMaxWidth()
-            )
-            ExposedDropdownMenu(
-                expanded = currencyMenuExpanded,
-                onDismissRequest = { currencyMenuExpanded = false }
-            ) {
-                ProcessingConfigurationRepository.SUPPORTED.sorted().forEach { currency ->
-                    DropdownMenuItem(
-                        text = { Text(currency) },
-                        onClick = {
-                            onPrimaryCurrencySelected(currency)
-                            currencyMenuExpanded = false
-                        }
-                    )
-                }
-            }
-        }
-        Button(
-            onClick = onConfirmPrimaryCurrency,
-            enabled = state.primaryCurrency != state.confirmedPrimaryCurrency,
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-        ) {
-            Text(
-                if (state.primaryCurrency == state.confirmedPrimaryCurrency) {
-                    "Confirmed ${state.primaryCurrency}"
-                } else {
-                    "Confirm ${state.primaryCurrency}"
-                }
-            )
-        }
-        state.primaryCurrencyError?.let { error ->
-            Text(
-                error,
-                color = M3_Error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 6.dp)
-            )
-        }
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-        SettingSwitchRow(
-            title = "Automatic SMS processing",
-            description = if (state.processIncomingSms) {
-                "Complete valid alerts become transactions; exceptions go to Review."
-            } else {
-                "New SMS alerts wait for a manual scan."
-            },
-            checked = state.processIncomingSms,
-            enabled = !state.automaticProcessingChangeRunning,
-            onCheckedChange = onAutomaticProcessingChange
-        )
-        Text(
-            text = "Turning this off stops new background analysis; admitted evidence " +
-                "and manual scans remain available.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 8.dp)
-        )
-        if (state.automaticProcessingChangeRunning) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                color = M3_Primary,
-                trackColor = M3_SurfaceContainerLow
-            )
-        }
-        state.automaticProcessingError?.let { error ->
-            Text(
-                error,
-                color = M3_Error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
-        PermissionStatusRow("Read messages", state.readSmsPermissionGranted)
-        PermissionStatusRow("Receive new alerts", state.receiveSmsPermissionGranted)
-        PermissionStatusRow(
-            "Background progress notifications",
-            state.notificationPermissionGranted
-        )
-
-        if (!state.smsPermissionGranted) {
-            Text(
-                "SMS access is incomplete. Historical scans need Read messages; automatic " +
-                    "capture needs Receive new alerts.",
-                color = M3_Error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-            OutlinedButton(
-                onClick = onRequestSmsPermissions,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-            ) {
-                Text("Restore SMS access")
-            }
-        }
-        if (!state.notificationPermissionGranted) {
-            Text(
-                text = when {
-                    state.notificationPermissionRequired &&
-                        !state.notificationRuntimePermissionGranted ->
-                        "Allow notifications when model preparation or an import continues " +
-                            "in the background, so Android can show honest progress."
-                    !state.appNotificationsEnabled ->
-                        "Notifications are turned off for Pocket Financer in Android " +
-                            "settings. Re-enable them to see background progress."
-                    !state.progressNotificationChannelEnabled ->
-                        "The SMS Transaction Sync notification channel is turned off. " +
-                            "Re-enable it in Android settings to see background progress."
-                    else ->
-                        "Background progress notifications need attention in Android settings."
-                },
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-        if (state.notificationPermissionRequired &&
-            !state.notificationRuntimePermissionGranted
-        ) {
-            OutlinedButton(
-                onClick = onRequestNotificationPermission,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-            ) {
-                Text("Allow progress notifications")
-            }
-        }
-        if (!state.smsPermissionGranted ||
-            !state.notificationPermissionGranted
-        ) {
-            TextButton(
-                onClick = onOpenAppSettings,
-                modifier = Modifier.align(Alignment.End)
-            ) {
-                Text("Open app settings")
-            }
-        }
-    }
-}
-
-@Composable
-private fun DataAndPrivacyCard(
-    state: SettingsUiState,
-    onErase: () -> Unit
-) {
-    SectionCard(title = "DATA & PRIVACY") {
-        Text(
-            "Saved transactions keep the original SMS sender and full message body " +
-                "indefinitely as evidence. They are stored only in Pocket Financer's " +
-                "encrypted local database.",
-            color = M3_OnSurface,
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            "Messages rejected as non-transactions are not retained long-term. There is no " +
-                "cloud ledger and no retention-period picker.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-        OutlinedButton(
-            onClick = onErase,
-            enabled = state.canResetOnboarding,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = M3_Error),
+    val colors = PocketFinancerTheme.colors
+    DirectionBSettingsSection(title = "SMS & PERMISSIONS") {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(if (state.resetRunning) "Erasing..." else "Erase all local financial data")
-        }
-        if (!state.canResetOnboarding && !state.resetRunning) {
-            Text(
-                "Erase is available after current model or import work finishes.",
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 6.dp)
+            SettingSwitchRow(
+                title = "Automatic SMS processing",
+                description = if (state.processIncomingSms) {
+                    "Complete valid alerts become transactions; exceptions go to Review."
+                } else {
+                    "New SMS alerts wait for a manual scan."
+                },
+                checked = state.processIncomingSms,
+                enabled = !state.automaticProcessingChangeRunning,
+                onCheckedChange = onAutomaticProcessingChange
             )
+            Text(
+                text = "Turning this off stops new background analysis; admitted evidence and manual scans remain available.",
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp)
+            )
+            if (state.automaticProcessingChangeRunning) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape),
+                    color = colors.vermilion,
+                    trackColor = colors.rule
+                )
+            }
+            state.automaticProcessingError?.let { error ->
+                Text(
+                    text = error,
+                    color = colors.vermilion,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PermissionStatusRow("Read messages", state.readSmsPermissionGranted)
+            PermissionStatusRow("Receive new alerts", state.receiveSmsPermissionGranted)
+            PermissionStatusRow(
+                "Background progress notifications",
+                state.notificationPermissionGranted
+            )
+
+            if (!state.smsPermissionGranted) {
+                Text(
+                    text = "SMS access is incomplete. Historical scans need Read messages; automatic capture needs Receive new alerts.",
+                    color = colors.vermilion,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                DirectionBSecondaryButton(
+                    label = "Restore SMS access",
+                    onClick = onRequestSmsPermissions,
+                    modifier = Modifier.testTag("settings-restore-sms-button")
+                )
+            }
+
+            if (!state.notificationPermissionGranted) {
+                Text(
+                    text = when {
+                        state.notificationPermissionRequired &&
+                            !state.notificationRuntimePermissionGranted ->
+                            "Allow notifications so Android can show honest progress when a model download or scan continues in the background."
+                        !state.appNotificationsEnabled ->
+                            "Notifications are turned off for Pocket Financer in Android settings. Re-enable them to see background progress."
+                        !state.progressNotificationChannelEnabled ->
+                            "The SMS Transaction Sync notification channel is turned off. Re-enable it in Android settings to see background progress."
+                        else ->
+                            "Background progress notifications need attention in Android settings."
+                    },
+                    color = colors.inkMuted,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            if (!state.smsPermissionGranted || !state.notificationPermissionGranted) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.notificationPermissionRequired &&
+                        !state.notificationRuntimePermissionGranted
+                    ) {
+                        DirectionBSecondaryButton(
+                            label = "Allow notifications",
+                            onClick = onRequestNotificationPermission,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings-allow-notifications-button")
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(DirectionBRadii.row))
+                            .clickable(role = Role.Button, onClick = onOpenAppSettings)
+                            .testTag("settings-app-settings-button"),
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(DirectionBRadii.row),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp
+                    ) {
+                        Text(
+                            text = "App settings",
+                            color = colors.inkMuted,
+                            style = AppTypography.monoBody.copy(fontSize = 12.sp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// Group 3: On-Device AI
+// ═══════════════════════════════════════════════════════════════════════════════
+
 @Composable
-private fun OnDeviceAiCard(state: SettingsUiState, viewModel: SettingsViewModel) {
+private fun OnDeviceAiGroup(
+    state: SettingsUiState,
+    onDownloadSelectedModel: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onLoadSelectedModel: () -> Unit,
+    onStartRecommendedUpgrade: () -> Unit,
+    onCancelRecommendedUpgrade: () -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
     val download = state.downloadState
     val activeDownloadTier = download.artifactFileName?.let { fileName ->
         SlmTier.ALL_TIERS.find { it.modelFile == fileName }
     }
-    SectionCard(title = "ON-DEVICE AI") {
-        val selected = state.selectedSlm
-        if (selected == null) {
-            Text(
-                "No compatible local model is available for this device.",
-                color = M3_Error,
-                style = MaterialTheme.typography.bodyMedium
-            )
-            return@SectionCard
-        }
-        Text(
-            selected.name,
-            color = M3_OnSurface,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-        )
-        Text(
-            "Transaction alerts are interpreted on this device. A model download starts " +
-                "only after you choose to prepare it.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        InfoRow(
-            label = "Status",
-            value = when {
-                state.modelLoaded -> "Ready"
-                download.isComplete -> "Downloaded"
-                download.isDownloading -> "Downloading"
-                else -> "Not prepared"
-            },
-            valueColor = if (state.modelLoaded) M3_Pos else M3_OnSurface
-        )
-        val initialDownload = state.initialSetupDownloadState
-        val upgrade = state.upgradeRecommendation
-        if (initialDownload != null) {
-            ModelDownloadProgressPanel(
-                downloadState = initialDownload,
-                modifier = Modifier.padding(top = 10.dp),
-                label = "Downloading the first on-device model...",
-                preparingLabel = "Preparing the first on-device model download..."
-            )
-        } else if (!state.initialSetupModelPrepared) {
-            Text(
-                text =
-                    "Prepare the first on-device model from Home. The Home " +
-                        "setup card keeps the size confirmation, background " +
-                        "progress, and restart recovery together.",
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 10.dp)
-            )
-        } else if (download.isDownloading) {
-            val downloadName =
-                activeDownloadTier?.name ?: download.artifactFileName ?: "model"
-            ModelDownloadProgressPanel(
-                downloadState = download,
-                modifier = Modifier.padding(top = 10.dp),
-                label = "Downloading $downloadName...",
-                preparingLabel = "Preparing $downloadName download..."
-            )
-            OutlinedButton(
-                onClick = viewModel::cancelDownload,
-                enabled = download.owner == DownloadOwner.SETTINGS,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
-            ) {
-                Text(if (download.owner == DownloadOwner.SETTINGS) "Cancel download" else "Managed from Home")
+
+    DirectionBSettingsSection(title = "ON-DEVICE AI") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val selected = state.selectedSlm
+            if (selected == null) {
+                Text(
+                    text = "No compatible local model is available for this device.",
+                    color = colors.vermilion,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                return@Column
             }
-        } else if (upgrade.isUpgradeAvailable) {
-            RecommendedModelUpgrade(state = state, viewModel = viewModel)
-        } else if (!download.isComplete) {
-            Button(
-                onClick = viewModel::downloadSelectedModel,
-                enabled = !state.runtimeBusy &&
-                    !state.flowBusy &&
-                    !state.testRunning &&
-                    !state.loadingModel &&
-                    !state.resetRunning,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Prepare model (${selected.sizeMb} MB)")
+                Text(
+                    text = selected.name,
+                    color = colors.inkPrimary,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                val statusLabel = when {
+                    state.modelLoaded -> "Ready"
+                    download.isComplete -> "Downloaded"
+                    download.isDownloading -> "Downloading"
+                    else -> "Not prepared"
+                }
+                Text(
+                    text = statusLabel,
+                    color = when {
+                        state.modelLoaded -> colors.green
+                        download.isDownloading -> colors.vermilion
+                        else -> colors.inkMuted
+                    },
+                    style = AppTypography.monoBodyBold.copy(fontSize = 12.sp)
+                )
             }
-        } else if (!state.modelPinnedByUser) {
-            Button(
-                onClick = viewModel::loadSelectedModel,
-                enabled = state.canLoadModel,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-            ) {
-                Text(if (state.loadingModel) "Loading..." else "Use downloaded model")
-            }
-        }
-        state.modelLoadError?.let { error ->
+
             Text(
-                error,
-                color = M3_Error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp)
+                text = "Transaction alerts are interpreted locally on this device. Model downloads start only after you confirm.",
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp)
             )
+
+            val initialDownload = state.initialSetupDownloadState
+            val upgrade = state.upgradeRecommendation
+            if (initialDownload != null) {
+                ModelDownloadProgressPanel(
+                    downloadState = initialDownload,
+                    label = "Downloading the first on-device model...",
+                    preparingLabel = "Preparing the first on-device model download..."
+                )
+            } else if (!state.initialSetupModelPrepared) {
+                Text(
+                    text = "Prepare the first on-device model from Home. The Home setup card keeps size confirmation, background progress, and restart recovery together.",
+                    color = colors.inkMuted,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp)
+                )
+            } else if (download.isDownloading) {
+                val downloadName = activeDownloadTier?.name ?: download.artifactFileName ?: "model"
+                ModelDownloadProgressPanel(
+                    downloadState = download,
+                    label = "Downloading $downloadName...",
+                    preparingLabel = "Preparing $downloadName download..."
+                )
+                DirectionBSecondaryButton(
+                    label = if (download.owner == DownloadOwner.SETTINGS) {
+                        "Cancel download"
+                    } else {
+                        "Managed from Home"
+                    },
+                    enabled = download.owner == DownloadOwner.SETTINGS,
+                    onClick = onCancelDownload
+                )
+            } else if (upgrade.isUpgradeAvailable) {
+                RecommendedModelUpgradeSection(
+                    state = state,
+                    onStartUpgrade = onStartRecommendedUpgrade,
+                    onCancelUpgrade = onCancelRecommendedUpgrade
+                )
+            } else if (!download.isComplete) {
+                DirectionBPrimaryButton(
+                    label = "Prepare model (${selected.sizeMb} MB)",
+                    enabled = !state.runtimeBusy &&
+                        !state.flowBusy &&
+                        !state.testRunning &&
+                        !state.loadingModel &&
+                        !state.resetRunning,
+                    onClick = onDownloadSelectedModel
+                )
+            } else if (!state.modelPinnedByUser) {
+                DirectionBPrimaryButton(
+                    label = if (state.loadingModel) "Loading..." else "Use downloaded model",
+                    enabled = state.canLoadModel,
+                    onClick = onLoadSelectedModel
+                )
+            }
+
+            state.modelLoadError?.let { error ->
+                Text(
+                    text = error,
+                    color = colors.vermilion,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun RecommendedModelUpgrade(
+private fun RecommendedModelUpgradeSection(
     state: SettingsUiState,
-    viewModel: SettingsViewModel
+    onStartUpgrade: () -> Unit,
+    onCancelUpgrade: () -> Unit
 ) {
+    val colors = PocketFinancerTheme.colors
     val upgrade = state.upgradeRecommendation
     val target = upgrade.recommendedSlm ?: return
     val wasCancelled = !upgrade.isRunning && upgrade.statusMessage == "Cancelled"
 
     HorizontalDivider(
-        modifier = Modifier.padding(vertical = 12.dp),
-        color = M3_OutlineVariant.copy(alpha = 0.35f)
+        modifier = Modifier.padding(vertical = 4.dp),
+        thickness = DirectionBRadii.hairline,
+        color = colors.rule
     )
     Text(
         text = "UPDATE AVAILABLE",
-        color = M3_Primary,
-        style = MaterialTheme.typography.labelSmall
+        color = colors.vermilion,
+        style = AppTypography.eyebrowBold
     )
     Text(
         text = target.name,
-        color = M3_OnSurface,
-        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-        modifier = Modifier.padding(top = 4.dp)
+        color = colors.inkPrimary,
+        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
     )
     Text(
         text = "A higher-quality local model is available (~${"%.1f".format(target.sizeGb)} GB). " +
             "The current model remains active until the download is validated and safely activated.",
-        color = M3_OnSurfaceVariant,
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(top = 4.dp)
+        color = colors.inkMuted,
+        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp)
     )
 
     when {
         upgrade.isDownloading && !upgrade.isCancelling -> {
             ModelDownloadProgressPanel(
                 downloadState = upgrade.downloadState,
-                modifier = Modifier.padding(top = 10.dp),
                 preparingLabel = "Preparing model upgrade download..."
             )
         }
         upgrade.isRunning -> {
             Row(
-                modifier = Modifier.padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = M3_Primary
+                    color = colors.vermilion
                 )
                 Column {
                     Text(
@@ -544,14 +893,14 @@ private fun RecommendedModelUpgrade(
                             upgrade.isApplying -> "Activating model..."
                             else -> "Preparing model upgrade..."
                         },
-                        color = M3_OnSurface,
-                        style = MaterialTheme.typography.labelMedium
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
                     )
                     upgrade.statusMessage?.let { message ->
                         Text(
                             text = message,
-                            color = M3_OnSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
+                            color = colors.inkMuted,
+                            style = AppTypography.timestamp
                         )
                     }
                 }
@@ -561,94 +910,131 @@ private fun RecommendedModelUpgrade(
             upgrade.error?.let { error ->
                 Text(
                     text = error,
-                    color = M3_Error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 8.dp)
+                    color = colors.vermilion,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
             upgrade.startBlockedMessage?.let { message ->
                 Text(
                     text = message,
-                    color = M3_OnSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 8.dp)
+                    color = colors.inkMuted,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
-            Button(
-                onClick = viewModel::startRecommendedModelUpgrade,
+            DirectionBPrimaryButton(
+                label = when {
+                    wasCancelled -> "Resume upgrade"
+                    upgrade.error != null -> "Retry upgrade"
+                    else -> "Download and use update"
+                },
                 enabled = upgrade.startBlockedMessage == null &&
                     !state.flowBusy &&
                     !state.resetRunning &&
                     !state.testRunning &&
                     !state.loadingModel,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-            ) {
-                Text(
-                    when {
-                        wasCancelled -> "Resume upgrade"
-                        upgrade.error != null -> "Retry upgrade"
-                        else -> "Download and use update"
-                    }
-                )
-            }
+                onClick = onStartUpgrade
+            )
         }
     }
 
     if (upgrade.canCancel) {
-        TextButton(
-            onClick = viewModel::cancelRecommendedModelUpgrade,
-            modifier = Modifier.fillMaxWidth()
+        DirectionBSecondaryButton(
+            label = "Cancel upgrade",
+            onClick = onCancelUpgrade
+        )
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Group 4: Data & Privacy
+// ═══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun DataAndPrivacyGroup(
+    state: SettingsUiState,
+    onErase: () -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    val eraseBg = colors.vermilionSoft.compositeOver(colors.surface)
+
+    DirectionBSettingsSection(title = "DATA & PRIVACY") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Cancel upgrade")
+            Text(
+                text = "Saved transactions keep the original SMS sender and full message body locally as evidence inside the encrypted database.",
+                color = colors.inkPrimary,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp)
+            )
+            Text(
+                text = "Messages rejected as non-transactions are not retained — raw bodies and senders are erased into body-free tombstones. No cloud sync.",
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp)
+            )
+        }
+
+        HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (state.canResetOnboarding) 1f else 0.45f)
+                    .clip(RoundedCornerShape(DirectionBRadii.row))
+                    .clickable(
+                        enabled = state.canResetOnboarding,
+                        role = Role.Button,
+                        onClick = onErase
+                    )
+                    .testTag("settings-erase-button"),
+                color = eraseBg,
+                shape = RoundedCornerShape(DirectionBRadii.row),
+                border = BorderStroke(DirectionBRadii.hairline, colors.vermilion),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (state.resetRunning) {
+                            "Erasing..."
+                        } else {
+                            "Erase all local financial data"
+                        },
+                        color = colors.vermilion,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                }
+            }
+            if (!state.canResetOnboarding && !state.resetRunning) {
+                Text(
+                    text = "Erase is available after current model or import work finishes.",
+                    color = colors.inkMuted,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp)
+                )
+            }
         }
     }
 }
 
-@Composable
-private fun AboutCard() {
-    SectionCard(title = "ABOUT") {
-        Text(
-            "Pocket Financer",
-            color = M3_OnSurface,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-        )
-        Text(
-            "A local-first financial SMS ledger. Extraction and storage stay on your device; " +
-                "network access is used to download the model you explicitly choose.",
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-    }
-}
-
-@Composable
-private fun AdvancedDiagnostics(
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
-    state: SettingsUiState,
-    viewModel: SettingsViewModel
-) {
-    AdvancedDiagnostics(
-        expanded = expanded,
-        onExpandedChange = onExpandedChange
-    ) {
-        SlmProcessingCard(
-            gbnfGrammarEnabled = state.gbnfGrammarEnabled,
-            gbnfGrammarError = state.gbnfGrammarError,
-            onGbnfGrammarChange = viewModel::setGbnfGrammarEnabled,
-            strictSpanCoordinates = state.strictSpanCoordinates,
-            strictSpanCoordinatesError = state.strictSpanCoordinatesError,
-            onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        HardwareCard(state.deviceInfo, state.hardwareError, viewModel)
-        Spacer(modifier = Modifier.height(12.dp))
-        EngineCard(state, viewModel)
-    }
-}
+// ═══════════════════════════════════════════════════════════════════════════════
+// Group 5: Advanced Diagnostics (Collapsed Accordion by Default)
+// ═══════════════════════════════════════════════════════════════════════════════
 
 @Composable
 internal fun AdvancedDiagnostics(
@@ -656,517 +1042,43 @@ internal fun AdvancedDiagnostics(
     onExpandedChange: (Boolean) -> Unit,
     expandedContent: @Composable () -> Unit
 ) {
-    SectionCard(title = "ADVANCED DIAGNOSTICS") {
+    val colors = PocketFinancerTheme.colors
+    DirectionBSettingsSection(title = "ADVANCED DIAGNOSTICS") {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onExpandedChange(!expanded) }
-                .padding(vertical = 4.dp),
+                .clickable(role = Role.Button) { onExpandedChange(!expanded) }
+                .padding(14.dp)
+                .testTag("settings-diagnostics-toggle"),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    if (expanded) "Hide technical details" else "Show technical details",
-                    color = M3_OnSurface,
+                    text = if (expanded) "Hide technical details" else "Show technical details",
+                    color = colors.inkPrimary,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 )
                 Text(
-                    "Hardware, runtime, grammar, validation and parser-test controls",
-                    color = M3_OnSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
+                    text = "Grammar, validation, hardware & llama engine controls",
+                    color = colors.inkMuted,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
-            Text(if (expanded) "−" else "+", color = M3_Primary, fontSize = 24.sp)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (expanded) "−" else "+",
+                color = colors.vermilion,
+                style = AppTypography.titleSmallBold.copy(fontSize = 20.sp)
+            )
         }
         if (expanded) {
-            Spacer(modifier = Modifier.height(12.dp))
             expandedContent()
         }
-    }
-}
-
-@Composable
-private fun PermissionStatusRow(label: String, granted: Boolean) {
-    InfoRow(
-        label = label,
-        value = if (granted) "Allowed" else "Needs attention",
-        valueColor = if (granted) M3_Pos else M3_Error
-    )
-}
-
-@Composable
-private fun SettingSwitchRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onCheckedChange
-            )
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                title,
-                color = M3_OnSurface,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-            )
-            Text(
-                description,
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-        }
-        Spacer(modifier = Modifier.width(16.dp))
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = M3_Primary
-            )
-        )
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section 1: Device Hardware
-// ═══════════════════════════════════════════════════════════════════════════════
-
-@Composable
-private fun HardwareCard(
-    deviceInfo: DeviceCapabilities.DeviceInfo?,
-    hardwareError: String?,
-    viewModel: SettingsViewModel
-) {
-    SectionCard(title = "DEVICE HARDWARE") {
-        if (hardwareError != null) {
-            Text(hardwareError, color = M3_Error, style = MaterialTheme.typography.bodyMedium)
-            return@SectionCard
-        }
-
-        val device = deviceInfo ?: run {
-            Text("Reading hardware...", color = M3_OnSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-            return@SectionCard
-        }
-
-        // RAM row
-        InfoRow(
-            label = "RAM",
-            value = "${"%.1f".format(device.ramGb)} GB",
-            badge = ramBadge(device.ramTier)
-        )
-
-        // GPU row
-        device.gpu?.let { gpu ->
-            InfoRow(label = "GPU", value = gpu.gpuType)
-            if (gpu.renderer.isNotEmpty() && gpu.gpuType != gpu.renderer) {
-                LabelValue("Renderer", gpu.renderer)
-            }
-            LabelValue("OpenGL Version", gpu.version)
-        } ?: InfoRow(label = "GPU", value = "Could not detect")
-
-        // CPU row
-        device.cpu?.let { cpu ->
-            InfoRow(label = "CPU", value = "${cpu.cores} cores")
-            val features = buildString {
-                append("i8mm ")
-                append(if (cpu.hasI8mm) "✓" else "✗")
-                append("  dotprod ")
-                append(if (cpu.hasDotProd) "✓" else "✗")
-                append("  fp16 ")
-                append(if (cpu.hasFp16) "✓" else "✗")
-            }
-            LabelValue("", features)
-            cpu.socModel?.let { LabelValue("SoC", it) }
-        } ?: InfoRow(label = "CPU", value = "Could not detect")
-
-        // Storage row
-        InfoRow(
-            label = "Storage",
-            value = "${"%.1f".format(device.storage.availableGb)} GB free / ${"%.1f".format(device.storage.totalGb)} GB"
-        )
-        LabelValue(
-            "",
-            if (device.storage.canFit(DeviceCapabilities.MODEL_SIZE_BYTES)) "Can fit model? YES" else "Can fit model? NO"
-        )
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section 2: Active Model
-// ═══════════════════════════════════════════════════════════════════════════════
-
-@Composable
-private fun ActiveModelCard(
-    selectedSlm: SlmTier?,
-    explanation: String?
-) {
-    SectionCard(title = "ACTIVE MODEL") {
-        if (selectedSlm == null) {
-            Text(
-                "⚠ No SLM is viable for this device (RAM below minimum)",
-                color = M3_Error,
-                style = MaterialTheme.typography.bodyMedium
-            )
-            return@SectionCard
-        }
-
-        Column {
-            Text(
-                text = selectedSlm.name,
-                color = M3_Primary,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = selectedSlm.description,
-                color = M3_OnSurface,
-                style = MaterialTheme.typography.bodyMedium
-            )
-            explanation?.let {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = it,
-                    color = M3_Pos,
-                    style = MaterialTheme.typography.labelSmall
-                )
-            }
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Section 3: Engine Status + Download + Test
-// ═══════════════════════════════════════════════════════════════════════════════
-
-@Composable
-private fun EngineCard(state: SettingsUiState, viewModel: SettingsViewModel) {
-    val ds = state.downloadState
-    val activeDownloadTier = ds.artifactFileName?.let { fileName ->
-        SlmTier.ALL_TIERS.find { it.modelFile == fileName }
-    }
-
-    SectionCard(title = "LLAMA ENGINE") {
-        // Status
-        InfoRow(
-            label = "Status",
-            value = when {
-                state.runtimePhase != com.pocketfinancer.inference.SlmRuntimePhase.UNLOADED &&
-                    state.runtimePhase != com.pocketfinancer.inference.SlmRuntimePhase.READY ->
-                    state.runtimePhase.name
-                state.loadingModel -> "LOADING..."
-                state.runtimePhase == com.pocketfinancer.inference.SlmRuntimePhase.READY -> "READY"
-                else -> "NOT LOADED"
-            },
-            valueColor = when (state.runtimePhase) {
-                com.pocketfinancer.inference.SlmRuntimePhase.ERROR -> M3_Error
-                com.pocketfinancer.inference.SlmRuntimePhase.READY -> M3_Pos
-                else -> M3_OnSurfaceVariant
-            }
-        )
-        if (state.runtimeQueueDepth > 0) {
-            LabelValue("Queue", "${state.runtimeQueueDepth} request(s) waiting")
-        }
-        state.runtimeActiveOwner?.let { owner ->
-            LabelValue("Active owner", owner)
-        }
-        state.pendingRuntimeAction?.let { pending ->
-            LabelValue("Pending", pending)
-        }
-
-        // Selected model info
-        state.selectedSlm?.let { slm ->
-            LabelValue("Selected", "${slm.name} — ${slm.description}")
-            LabelValue("File", slm.modelFile)
-            LabelValue("Size", "${"%.0f".format(slm.sizeMb.toFloat())} MB")
-            val fullPath = viewModel.getModelFilePath()
-            val shortPath = if (fullPath.contains("/files/models/")) {
-                ".../models/" + fullPath.substringAfter("/files/models/")
-            } else {
-                fullPath
-            }
-            LabelValue("Path", shortPath)
-        }
-
-        // Error
-        state.runtimeError?.let { error ->
-            Text(
-                text = "Runtime: $error",
-                color = M3_Error,
-                style = AppTypography.monoBody,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-        state.modelLoadError
-            ?.takeUnless { it == state.runtimeError }
-            ?.let { error ->
-            Text(
-                text = error,
-                color = M3_Error,
-                style = AppTypography.monoBody,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-            }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // ── Download Section ──
-
-        if (ds.isDownloading) {
-            val downloadName =
-                activeDownloadTier?.name ?: ds.artifactFileName ?: "model"
-            ModelDownloadProgressPanel(
-                downloadState = ds,
-                label = "Downloading $downloadName...",
-                preparingLabel = "Preparing $downloadName download..."
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            OutlinedButton(
-                onClick = { viewModel.cancelDownload() },
-                enabled = ds.owner == DownloadOwner.SETTINGS,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = M3_Error),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (ds.owner == DownloadOwner.SETTINGS) "CANCEL DOWNLOAD" else "MANAGED FROM HOME", style = MaterialTheme.typography.labelMedium)
-            }
-        } else {
-            // Buttons row when not downloading
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Download button (if not loaded and not already complete)
-                if (!state.modelLoaded && !ds.isComplete) {
-                    Button(
-                        onClick = { viewModel.downloadSelectedModel() },
-                        enabled = state.selectedSlm != null &&
-                            !state.runtimeBusy &&
-                            !state.flowBusy &&
-                            !state.testRunning &&
-                            !state.loadingModel &&
-                            !state.resetRunning,
-                        colors = ButtonDefaults.buttonColors(containerColor = M3_PrimaryContainer)
-                    ) {
-                        val label = state.selectedSlm?.let {
-                            "DOWNLOAD (${it.sizeMb}MB)"
-                        } ?: "DOWNLOAD MODEL"
-                        Text(label, color = M3_OnPrimaryContainer, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-
-                // Load button
-                Button(
-                    onClick = { viewModel.loadSelectedModel() },
-                    enabled = state.canLoadModel && !state.modelPinnedByUser,
-                    colors = ButtonDefaults.buttonColors(containerColor = M3_PrimaryContainer)
-                ) {
-                    Text(
-                        if (state.loadingModel) "LOADING..." else "LOAD MODEL",
-                        color = M3_OnPrimaryContainer,
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-
-                if (state.modelLoaded) {
-                    OutlinedButton(
-                        onClick = { viewModel.unloadModel() },
-                        enabled = state.canUnloadModel,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = M3_Error)
-                    ) {
-                        Text("UNLOAD", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Run test button
-        Button(
-            onClick = {
-                if (state.testRunning) {
-                    viewModel.cancelTestSms()
-                } else {
-                    viewModel.runTestSms()
-                }
-            },
-            enabled = state.testRunning || state.canRunTest,
-            colors = ButtonDefaults.buttonColors(containerColor = M3_SecondaryContainer),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (state.testRunning) "CANCEL TEST" else "RUN TEST SMS",
-                color = M3_OnSecondaryContainer,
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
-
-        // Test output
-        state.testProgress?.let { progress ->
-            Text(
-                text = progress,
-                color = M3_OnSurfaceVariant,
-                style = AppTypography.monoBodyBold,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-        state.filterLogs?.let { logs ->
-            OutputBox(title = "SMS Filter Pipeline Logs", content = logs.joinToString("\n"))
-        }
-        state.sessionCacheLogs?.let { logs ->
-            OutputBox(title = "KV Cache Session Logs", content = logs.joinToString("\n"))
-        }
-        state.slmPrompt?.let { prompt ->
-            OutputBox(title = "Complete SLM Input Prompt", content = prompt)
-        }
-        state.testResult?.let { result ->
-            OutputBox(title = "Diagnostic result", content = result)
-        }
-        state.testParsed?.let { parsed ->
-            OutputBox(title = "Decision Trace", content = parsed)
-        }
-        state.testError?.let { error ->
-            Text(
-                text = error,
-                color = M3_Error,
-                style = AppTypography.monoBody,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-    }
-}
-
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Reusable Components
-// ═══════════════════════════════════════════════════════════════════════════════
-
-@Composable
-private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainer),
-        shape = MaterialTheme.shapes.medium
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = title,
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            content()
-        }
-    }
-}
-
-@Composable
-private fun InfoRow(
-    label: String,
-    value: String,
-    badge: Pair<String, Color>? = null,
-    valueColor: Color = M3_OnSurface
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = value,
-                color = valueColor,
-                style = MaterialTheme.typography.bodyMedium
-            )
-            badge?.let { (text, color) ->
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = text,
-                    color = color,
-                    style = AppTypography.eyebrowBold,
-                    modifier = Modifier
-                        .background(color.copy(alpha = 0.15f), MaterialTheme.shapes.extraSmall)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LabelValue(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 1.dp),
-        horizontalArrangement = Arrangement.Start
-    ) {
-        if (label.isNotEmpty()) {
-            Text(
-                text = label + "  ",
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-        Text(
-            text = value,
-            color = M3_OnSurfaceVariant,
-            style = AppTypography.monoBody
-        )
-    }
-}
-
-@Composable
-private fun OutputBox(title: String, content: String) {
-    Spacer(modifier = Modifier.height(8.dp))
-    Text(
-        text = title,
-        color = M3_OnSurfaceVariant,
-        style = MaterialTheme.typography.labelSmall
-    )
-    Surface(
-        color = M3_SurfaceContainerLow,
-        shape = MaterialTheme.shapes.small,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp)
-    ) {
-        Text(
-            text = content,
-            color = M3_OnSurface,
-            style = AppTypography.monoBody,
-            modifier = Modifier.padding(10.dp)
-        )
-    }
-}
-
-@Composable
-private fun ramBadge(tier: DeviceCapabilities.RamTier): Pair<String, Color>? {
-    return when (tier) {
-        DeviceCapabilities.RamTier.OK -> "OK" to M3_Pos
-        DeviceCapabilities.RamTier.WARNING -> "WARNING" to Color(0xFFF2C94C)
-        DeviceCapabilities.RamTier.BLOCKED -> "BLOCKED" to M3_Error
     }
 }
 
@@ -1179,13 +1091,22 @@ internal fun SlmProcessingCard(
     strictSpanCoordinatesError: String?,
     onStrictSpanCoordinatesChange: (Boolean) -> Unit
 ) {
-    SectionCard(title = "SLM SMS PROCESSING") {
+    val colors = PocketFinancerTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp)
+            .testTag("settings-slm-processing"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "SLM PROCESSING",
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow.copy(fontSize = 10.sp)
+        )
         SettingSwitchRow(
             title = "Use GBNF grammar",
-            description = "Constrains the SLM to produce valid transaction JSON. " +
-                "Enabling GBNF slows processing for each SMS, but may improve " +
-                "extraction accuracy and reliability. Changes apply to the next SMS; " +
-                "one already being processed keeps its current setting.",
+            description = "Constrains output to valid transaction JSON. Changes apply to the next SMS.",
             checked = gbnfGrammarEnabled,
             enabled = true,
             onCheckedChange = onGbnfGrammarChange
@@ -1193,18 +1114,13 @@ internal fun SlmProcessingCard(
         gbnfGrammarError?.let { message ->
             Text(
                 text = message,
-                color = M3_Error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp)
+                color = colors.vermilion,
+                style = MaterialTheme.typography.bodySmall
             )
         }
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
         SettingSwitchRow(
             title = "Strict span coordinate check",
-            description = "Requires model-reported offset indices to match the SMS " +
-                "exactly. When off, extracted evidence text is verified verbatim in " +
-                "the SMS without requiring exact model offset indices. Changes apply " +
-                "to the next SMS; one already being processed keeps its current setting.",
+            description = "Require exact model offset indices in SMS. When off, extracted evidence text is verified verbatim.",
             checked = strictSpanCoordinates,
             enabled = true,
             onCheckedChange = onStrictSpanCoordinatesChange
@@ -1212,10 +1128,555 @@ internal fun SlmProcessingCard(
         strictSpanCoordinatesError?.let { message ->
             Text(
                 text = message,
-                color = M3_Error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(top = 8.dp)
+                color = colors.vermilion,
+                style = MaterialTheme.typography.bodySmall
             )
         }
+    }
+}
+
+@Composable
+private fun HardwareDiagnosticsSection(
+    deviceInfo: DeviceCapabilities.DeviceInfo?,
+    hardwareError: String?
+) {
+    val colors = PocketFinancerTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp)
+            .testTag("settings-hardware-diagnostics"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "DEVICE HARDWARE",
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow.copy(fontSize = 10.sp)
+        )
+        if (hardwareError != null) {
+            Text(hardwareError, color = colors.vermilion, style = MaterialTheme.typography.bodySmall)
+            return
+        }
+        val device = deviceInfo ?: run {
+            Text("Reading hardware...", color = colors.inkMuted, style = AppTypography.monoBody)
+            return
+        }
+
+        InfoRow(
+            label = "RAM",
+            value = "${"%.1f".format(device.ramGb)} GB",
+            badge = ramBadge(device.ramTier)
+        )
+        device.gpu?.let { gpu ->
+            InfoRow(label = "GPU", value = gpu.gpuType)
+            if (gpu.renderer.isNotEmpty() && gpu.gpuType != gpu.renderer) {
+                LabelValue("Renderer", gpu.renderer)
+            }
+            LabelValue("OpenGL", gpu.version)
+        }
+        device.cpu?.let { cpu ->
+            val features = buildString {
+                append("${cpu.cores} cores · i8mm ")
+                append(if (cpu.hasI8mm) "✓" else "✗")
+                append(" dotprod ")
+                append(if (cpu.hasDotProd) "✓" else "✗")
+                append(" fp16 ")
+                append(if (cpu.hasFp16) "✓" else "✗")
+            }
+            InfoRow(label = "CPU", value = features)
+            cpu.socModel?.let { LabelValue("SoC", it) }
+        } ?: InfoRow(label = "CPU", value = "Could not detect")
+
+        InfoRow(
+            label = "Storage",
+            value = "${"%.1f".format(device.storage.availableGb)} GB free / ${"%.1f".format(device.storage.totalGb)} GB"
+        )
+        LabelValue(
+            label = "Fits model",
+            value = if (device.storage.canFit(DeviceCapabilities.MODEL_SIZE_BYTES)) "YES" else "NO"
+        )
+    }
+}
+
+@Composable
+private fun LlamaEngineDiagnosticsSection(
+    state: SettingsUiState,
+    modelFilePath: String,
+    onDownloadSelectedModel: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onLoadSelectedModel: () -> Unit,
+    onUnloadModel: () -> Unit,
+    onRunTestSms: () -> Unit,
+    onCancelTestSms: () -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    val ds = state.downloadState
+    val activeDownloadTier = ds.artifactFileName?.let { fileName ->
+        SlmTier.ALL_TIERS.find { it.modelFile == fileName }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp)
+            .testTag("settings-llama-engine"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "LLAMA ENGINE",
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow.copy(fontSize = 10.sp)
+        )
+        InfoRow(
+            label = "Status",
+            value = when {
+                state.runtimePhase != SlmRuntimePhase.UNLOADED &&
+                    state.runtimePhase != SlmRuntimePhase.READY ->
+                    state.runtimePhase.name
+                state.loadingModel -> "LOADING..."
+                state.runtimePhase == SlmRuntimePhase.READY -> "READY"
+                else -> "NOT LOADED"
+            },
+            valueColor = when (state.runtimePhase) {
+                SlmRuntimePhase.ERROR -> colors.vermilion
+                SlmRuntimePhase.READY -> colors.green
+                else -> colors.inkMuted
+            }
+        )
+        if (state.runtimeQueueDepth > 0) {
+            LabelValue("Queue", "${state.runtimeQueueDepth} request(s) waiting")
+        }
+        state.runtimeActiveOwner?.let { owner ->
+            LabelValue("Active owner", owner)
+        }
+        state.pendingRuntimeAction?.let { pending ->
+            LabelValue("Pending", pending)
+        }
+        state.selectedSlm?.let { slm ->
+            InfoRow(label = "Artifact", value = slm.modelFile)
+            LabelValue("Size", "${"%.0f".format(slm.sizeMb.toFloat())} MB")
+            if (modelFilePath.isNotBlank()) {
+                val shortPath = if (modelFilePath.contains("/files/models/")) {
+                    ".../models/" + modelFilePath.substringAfter("/files/models/")
+                } else {
+                    modelFilePath
+                }
+                LabelValue("Path", shortPath)
+            }
+        }
+
+        state.runtimeError?.let { error ->
+            Text(text = "Runtime: $error", color = colors.vermilion, style = AppTypography.monoBody)
+        }
+        state.modelLoadError?.takeUnless { it == state.runtimeError }?.let { error ->
+            Text(text = error, color = colors.vermilion, style = AppTypography.monoBody)
+        }
+
+        if (ds.isDownloading) {
+            val downloadName = activeDownloadTier?.name ?: ds.artifactFileName ?: "model"
+            ModelDownloadProgressPanel(
+                downloadState = ds,
+                label = "Downloading $downloadName...",
+                preparingLabel = "Preparing $downloadName download..."
+            )
+            DirectionBSecondaryButton(
+                label = if (ds.owner == DownloadOwner.SETTINGS) "Cancel download" else "Managed from Home",
+                enabled = ds.owner == DownloadOwner.SETTINGS,
+                textColor = colors.vermilion,
+                onClick = onCancelDownload
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!state.modelLoaded && !ds.isComplete) {
+                    DirectionBSecondaryButton(
+                        label = state.selectedSlm?.let { "Download (${it.sizeMb}MB)" } ?: "Download",
+                        enabled = state.selectedSlm != null &&
+                            !state.runtimeBusy &&
+                            !state.flowBusy &&
+                            !state.testRunning &&
+                            !state.loadingModel &&
+                            !state.resetRunning,
+                        onClick = onDownloadSelectedModel,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                DirectionBSecondaryButton(
+                    label = if (state.loadingModel) "Loading..." else "Load Model",
+                    enabled = state.canLoadModel && !state.modelPinnedByUser,
+                    onClick = onLoadSelectedModel,
+                    modifier = Modifier.weight(1f)
+                )
+                DirectionBSecondaryButton(
+                    label = "Unload",
+                    enabled = state.modelLoaded && state.canUnloadModel,
+                    textColor = colors.vermilion,
+                    onClick = onUnloadModel,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        DirectionBSecondaryButton(
+            label = if (state.testRunning) "Cancel Test SMS" else "Run Test SMS",
+            enabled = state.testRunning || state.canRunTest,
+            onClick = if (state.testRunning) onCancelTestSms else onRunTestSms
+        )
+
+        state.testProgress?.let { progress ->
+            Text(text = progress, color = colors.inkMuted, style = AppTypography.monoBodyBold)
+        }
+        state.filterLogs?.let { logs ->
+            OutputBox(title = "SMS Filter Pipeline Logs", content = logs.joinToString("\n"))
+        }
+        state.sessionCacheLogs?.let { logs ->
+            OutputBox(title = "KV Cache Session Logs", content = logs.joinToString("\n"))
+        }
+        state.slmPrompt?.let { prompt ->
+            OutputBox(title = "Complete SLM Input Prompt", content = prompt)
+        }
+        state.testResult?.let { result ->
+            OutputBox(title = "Diagnostic Result", content = result)
+        }
+        state.testParsed?.let { parsed ->
+            OutputBox(title = "Decision Trace", content = parsed)
+        }
+        state.testError?.let { error ->
+            Text(text = error, color = colors.vermilion, style = AppTypography.monoBody)
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Group 6: About
+// ═══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun AboutGroup(versionName: String) {
+    val colors = PocketFinancerTheme.colors
+    DirectionBSettingsSection(title = "ABOUT") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Pocket Financer",
+                    color = colors.inkPrimary,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+                Text(
+                    text = "v$versionName",
+                    color = colors.inkMuted,
+                    style = AppTypography.timestamp
+                )
+            }
+            Text(
+                text = "Local-first financial ledger. Extraction and storage stay on this device. Network access is used only to download the model you choose.",
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp)
+            )
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Direction B Settings Primitives
+// ═══════════════════════════════════════════════════════════════════════════════
+
+@Composable
+private fun DirectionBSettingsSection(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = title,
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = colors.surface,
+            shape = RoundedCornerShape(DirectionBRadii.card),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
+@Composable
+private fun DirectionBPrimaryButton(
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(RoundedCornerShape(DirectionBRadii.row))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        color = colors.inkPrimary,
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp, horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = colors.canvas,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun DirectionBSecondaryButton(
+    label: String,
+    enabled: Boolean = true,
+    textColor: Color = PocketFinancerTheme.colors.inkPrimary,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(RoundedCornerShape(DirectionBRadii.chip))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        color = colors.surfaceRecessed,
+        shape = RoundedCornerShape(DirectionBRadii.chip),
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp, horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                style = AppTypography.monoBody.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionStatusRow(label: String, granted: Boolean) {
+    val colors = PocketFinancerTheme.colors
+    InfoRow(
+        label = label,
+        value = if (granted) "Allowed" else "Needs attention",
+        valueColor = if (granted) colors.green else colors.vermilion
+    )
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = colors.inkPrimary,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+            Text(
+                text = description,
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp
+                ),
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color(0xFFFAF8F4),
+                checkedTrackColor = colors.vermilion,
+                checkedBorderColor = colors.vermilion,
+                uncheckedThumbColor = colors.surface,
+                uncheckedTrackColor = colors.surfaceRecessed,
+                uncheckedBorderColor = colors.ruleStrong
+            )
+        )
+    }
+}
+
+@Composable
+private fun InfoRow(
+    label: String,
+    value: String,
+    badge: Pair<String, Color>? = null,
+    valueColor: Color = PocketFinancerTheme.colors.inkPrimary
+) {
+    val colors = PocketFinancerTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = colors.inkMuted,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = value,
+                color = valueColor,
+                style = AppTypography.monoBody.copy(fontSize = 11.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            badge?.let { (text, color) ->
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = text,
+                    color = color,
+                    style = AppTypography.eyebrowBold.copy(fontSize = 10.sp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(color.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LabelValue(label: String, value: String) {
+    val colors = PocketFinancerTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                color = colors.inkMuted,
+                style = AppTypography.timestamp
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+            text = value,
+            color = colors.inkMuted,
+            style = AppTypography.timestamp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun OutputBox(title: String, content: String) {
+    val colors = PocketFinancerTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = title,
+            color = colors.inkMuted,
+            style = AppTypography.eyebrow.copy(fontSize = 10.sp)
+        )
+        Surface(
+            color = colors.surfaceRecessed,
+            shape = RoundedCornerShape(DirectionBRadii.chip),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = content,
+                color = colors.inkPrimary,
+                style = AppTypography.monoBody.copy(fontSize = 11.sp),
+                modifier = Modifier.padding(10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ramBadge(tier: DeviceCapabilities.RamTier): Pair<String, Color> {
+    val colors = PocketFinancerTheme.colors
+    return when (tier) {
+        DeviceCapabilities.RamTier.OK -> "OK" to colors.green
+        DeviceCapabilities.RamTier.WARNING -> "WARNING" to colors.amber
+        DeviceCapabilities.RamTier.BLOCKED -> "BLOCKED" to colors.vermilion
     }
 }

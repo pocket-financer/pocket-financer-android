@@ -127,8 +127,8 @@ class TimelineAndGroundedEditorTest {
     }
 
     @Test
-    fun `grounded 4-field editor handles multi-word merchant, single-word fields, direction inference, explicit fallback, and cross-field unassignment`() {
-        val raw = "Rs.1,240.00 debited from HDFC A/c XX4821 at Blue Tokai Coffee"
+    fun `grounded 4-field editor handles multi-word merchant, amount, and account with direction inference, explicit fallback, and cross-field unassignment`() {
+        val raw = "INR 1,240.00 debited from HDFC Bank A/c *4821 at Blue Tokai Coffee"
         val tokens = GroundedEditorEngine.tokenize(raw)
         var draft = com.pocketfinancer.ui.review.GroundedEditorDraft(
             mode = GroundedEditorMode.REVIEW,
@@ -141,23 +141,30 @@ class TimelineAndGroundedEditorTest {
             activeField = GroundedField.MERCHANT
         )
 
-        // Multi-word merchant: tap "Coffee" (9) then "Blue" (7) then "Tokai" (8) -> sorted ascending!
+        // Default hints say "Tap words" for Merchant, Amount, and Account
+        assertEquals("Tap words", draft.fieldSummary(GroundedField.MERCHANT, accounts))
+        assertEquals("Tap words", draft.fieldSummary(GroundedField.AMOUNT, accounts))
+        assertEquals("Tap words", draft.fieldSummary(GroundedField.ACCOUNT, accounts))
+
+        // Multi-word merchant: tap "Coffee" (11), "Blue" (9), "Tokai" (10) -> sorted ascending!
+        draft = GroundedEditorEngine.tapToken(draft, 11, accounts)
         draft = GroundedEditorEngine.tapToken(draft, 9, accounts)
-        draft = GroundedEditorEngine.tapToken(draft, 7, accounts)
-        draft = GroundedEditorEngine.tapToken(draft, 8, accounts)
-        assertEquals(listOf(7, 8, 9), draft.merchantTokenIndices)
+        draft = GroundedEditorEngine.tapToken(draft, 10, accounts)
+        assertEquals(listOf(9, 10, 11), draft.merchantTokenIndices)
         assertEquals("Blue Tokai Coffee", draft.resolvedMerchant())
 
-        // Amount (single word): tap "Rs.1,240.00" (0)
+        // Multi-word Amount: tap "1,240.00" (1) and "INR" (0) -> sorted [0, 1], parses 124_000L!
         draft = GroundedEditorEngine.selectField(draft, GroundedField.AMOUNT)
+        draft = GroundedEditorEngine.tapToken(draft, 1, accounts)
         draft = GroundedEditorEngine.tapToken(draft, 0, accounts)
-        assertEquals(listOf(0), draft.amountTokenIndices)
+        assertEquals(listOf(0, 1), draft.amountTokenIndices)
+        assertEquals("INR 1,240.00", draft.spanFor(GroundedField.AMOUNT)?.text)
         assertEquals(124_000L, draft.resolvedAmountMinorUnits())
 
-        // Direction: tap "debited" (1) -> auto-infers DEBIT
+        // Direction: tap "debited" (2) -> auto-infers DEBIT
         draft = GroundedEditorEngine.selectField(draft, GroundedField.DIRECTION)
-        draft = GroundedEditorEngine.tapToken(draft, 1, accounts)
-        assertEquals(listOf(1), draft.directionTokenIndices)
+        draft = GroundedEditorEngine.tapToken(draft, 2, accounts)
+        assertEquals(listOf(2), draft.directionTokenIndices)
         assertEquals(TransactionType.DEBIT, draft.direction)
 
         // Explicit Debit | Credit fallback overrides direction cleanly
@@ -165,17 +172,29 @@ class TimelineAndGroundedEditorTest {
         assertEquals(TransactionType.CREDIT, draft.direction)
         draft = GroundedEditorEngine.setExplicitDirection(draft, TransactionType.DEBIT)
 
-        // Account: tap "XX4821" (5) -> matches owned HDFC account
+        // Multi-word Account: tap "*4821" (7), "HDFC" (4), "Bank" (5), "A/c" (6) -> sorted [4, 5, 6, 7]
         draft = GroundedEditorEngine.selectField(draft, GroundedField.ACCOUNT)
+        draft = GroundedEditorEngine.tapToken(draft, 7, accounts)
+        draft = GroundedEditorEngine.tapToken(draft, 4, accounts)
         draft = GroundedEditorEngine.tapToken(draft, 5, accounts)
-        assertEquals(listOf(5), draft.accountTokenIndices)
+        draft = GroundedEditorEngine.tapToken(draft, 6, accounts)
+        assertEquals(listOf(4, 5, 6, 7), draft.accountTokenIndices)
+        assertEquals("HDFC Bank A/c *4821", draft.resolvedAccountReference(accounts))
+        assertEquals("HDFC Bank A/c *4821", draft.spanFor(GroundedField.ACCOUNT)?.text)
         assertEquals("acct-hdfc", draft.selectedAccountId)
+        assertEquals("HDFC", GroundedEditorEngine.inferAccountBank("HDFC Bank A/c *4821"))
+        assertEquals("credit_card", GroundedEditorEngine.inferAccountType("ICICI Card XX9012"))
         assertTrue(draft.canSubmitReview())
 
-        // Cross-field unassignment: assign token 7 ("Blue") to Account -> removed from Merchant!
-        draft = GroundedEditorEngine.tapToken(draft, 7, accounts)
-        assertEquals(listOf(7), draft.accountTokenIndices)
-        assertEquals(listOf(8, 9), draft.merchantTokenIndices)
+        // Toggling off one word ("Bank" = 5) keeps remaining words intact
+        draft = GroundedEditorEngine.tapToken(draft, 5, accounts)
+        assertEquals(listOf(4, 6, 7), draft.accountTokenIndices)
+        assertEquals("HDFC A/c *4821", draft.resolvedAccountReference(accounts))
+
+        // Cross-field unassignment: assign token 9 ("Blue") to Account -> removed from Merchant!
+        draft = GroundedEditorEngine.tapToken(draft, 9, accounts)
+        assertEquals(listOf(4, 6, 7, 9), draft.accountTokenIndices)
+        assertEquals(listOf(10, 11), draft.merchantTokenIndices)
         assertEquals("Tokai Coffee", draft.resolvedMerchant())
     }
 

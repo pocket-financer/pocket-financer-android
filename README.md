@@ -8,8 +8,8 @@
 
 Pocket Financer is a **privacy-first, on-device financial tracker** for Android
 that turns transactional bank, card, and UPI SMS alerts into an encrypted local
-ledger and spending insights dashboard—with **zero cloud inference, zero
-analytics trackers, and zero financial data leaving the device**.
+ledger, interactive Cash-Flow Heatmap, and Monthly Statement—with **zero cloud
+inference, zero analytics trackers, and zero financial data leaving the device**.
 
 The published APK targets **64-bit Android 8.0+ (API 26+)** (`arm64-v8a` for
 physical devices and `x86_64` for emulators). 32-bit-only devices are not
@@ -35,11 +35,18 @@ supported.
   non-thinking local SLM pass (`NonThinkingOutputGuard`), followed by strict
   Unicode-scalar grounding, exact minor-unit currency normalization, account
   resolution, and a 5-minute duplicate check (`300_000` ms).
+- **Direction B ("Rams Counterbalance") 3-Tab UX**: Paper Light & Carbon Dark
+  themes (`Auto / Light / Dark`), tabular monospace amounts (`tnum`), Home
+  Cash-Flow Heatmap (`Out | In | Net` with P28/P58/P84 percentile bucketing and
+  Monthly Statement sheet), Monotonic Newest-First Vertical Timeline Ledger with
+  Verified Ledger Receipt, and a single reusable 4-Field Tap-Word Grounded
+  Editor (multi-word toggleable Merchant, Amount, and Account; word-grounded
+  Direction with explicit `Debit | Credit` switch) for both Review and Edit.
 - **Automatic Persistence & Grounded Review**: Complete, clear posted
   transactions persist atomically to `Transactions`; valid `none` alerts settle
   as body-free `tombstoned_none`; ambiguous, unresolved, duplicate, or invalid
-  extractions enter `Review` with immutable source text, accessible highlights,
-  and revision-bound local feedback.
+  extractions enter `Review` with immutable source text, multi-word tap-to-ground
+  chips, and revision-bound local feedback.
 - **Encrypted Local Storage**: Room (v8) backed by **SQLCipher (AES-256)** with
   an Android Keystore-wrapped database key that fails closed if Keystore is
   unavailable, `android:allowBackup="false"`, and a confirmed full-erase control
@@ -57,7 +64,7 @@ supported.
 
 ```text
 pocket-financer-android/
-├── :app        Jetpack Compose Material 3 UI, navigation, Home/Transactions/Insights/Review/Settings
+├── :app        Jetpack Compose Direction B UI, 3-tab shell (Home/Transactions/Settings), Review, Live Inspector
 ├── :pipeline   Consolidated SMS coordinator, SmsPrefilter, StructuralSmsAnalyzer, validator, WorkManager
 ├── :inference  Process-wide SlmRuntimeCoordinator, llama.cpp C++/JNI engine, model downloader
 ├── :data       SQLCipher Room v8 database, migrations (v1–v8), DAOs, repositories, Review store
@@ -133,7 +140,8 @@ are built and published exclusively through `.github/workflows/release.yml` (see
 - [AGENTS.md](AGENTS.md) — engineering rules, invariants, and branch/release discipline
 - [CONTRIBUTING.md](CONTRIBUTING.md) — branch workflow, Conventional Commits, and PR expectations
 - [docs/architecture.md](docs/architecture.md) — modules, SMS pipeline, runtime, and security architecture
-- [docs/design-system.md](docs/design-system.md) — Material 3 typography tokens and spacing grid
+- [docs/design-system.md](docs/design-system.md) — Direction B ("Rams Counterbalance") color tokens, typography, and spacing grid
+- [docs/direction-b-ux-spec.md](docs/direction-b-ux-spec.md) — Canonical Direction B UX specification (Android & iOS parity)
 - [docs/testing-and-emulator.md](docs/testing-and-emulator.md) — unit/instrumented testing, `adb`, and synthetic SMS injection
 - [docs/releasing.md](docs/releasing.md) — CI/CD controls, Release Please, signing, verification, and recovery
 

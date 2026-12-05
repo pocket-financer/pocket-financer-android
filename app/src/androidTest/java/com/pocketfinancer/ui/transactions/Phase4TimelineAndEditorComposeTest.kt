@@ -246,9 +246,12 @@ class Phase4TimelineAndEditorComposeTest {
         composeRule.onNodeWithTag("grounded-token-8").performClick()
         assertEquals("Blue Tokai", draft.resolvedMerchant())
 
-        // Assign Amount ("1240.00" = 1)
+        // Multi-word Amount ("INR" = 0, "1240.00" = 1)
         composeRule.onNodeWithTag("grounded-field-amount").performClick()
+        composeRule.onNodeWithTag("grounded-token-0").performClick()
         composeRule.onNodeWithTag("grounded-token-1").performClick()
+        assertEquals(listOf(0, 1), draft.amountTokenIndices)
+        assertEquals(124_000L, draft.resolvedAmountMinorUnits())
 
         // Switch to Direction -> explicit Debit | Credit fallback bar appears!
         composeRule.onNodeWithTag("grounded-field-direction").performClick()
@@ -259,9 +262,12 @@ class Phase4TimelineAndEditorComposeTest {
         composeRule.onNodeWithTag("grounded-token-2").performClick()
         assertEquals(TransactionType.DEBIT, draft.direction)
 
-        // Assign Account ("XX4821" = 5)
+        // Multi-word Account ("HDFC" = 4, "XX4821" = 5)
         composeRule.onNodeWithTag("grounded-field-account").performClick()
+        composeRule.onNodeWithTag("grounded-token-4").performClick()
         composeRule.onNodeWithTag("grounded-token-5").performClick()
+        assertEquals(listOf(4, 5), draft.accountTokenIndices)
+        assertEquals("HDFC XX4821", draft.resolvedAccountReference(accounts))
 
         // Expand manual fallback disclosure
         composeRule.onNodeWithTag("grounded-manual-fallback-toggle").performScrollTo().performClick()

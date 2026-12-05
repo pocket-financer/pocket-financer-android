@@ -149,9 +149,9 @@ One reusable UI component powers **both** resolving `Needs Review` alerts **and*
    - In **Edit mode:** `"Select a field below and tap words in the source SMS / alert to update this saved transaction."`
 2. **Step 1 — 2×2 Field Selector Switches:**
    - **`Merchant`** (`inkPrimary` highlight, **multi-word** toggleable)
-   - **`Amount`** (`vermilion` highlight, single-word/span)
+   - **`Amount`** (`vermilion` highlight, **multi-word** toggleable — e.g. `INR` + `1,450.00` or `Rs.` + `640.00`, sorted by token index and parsed cleanly to exact minor units)
    - **`Direction`** (`amber` highlight, word-grounded — tapping words like `debited` / `Spent` / `Sent` / `credited` / `received` auto-infers Debit/Credit — **plus** an explicit `Debit | Credit` segmented switch shown whenever `Direction` is active so ambiguous or wording-free alerts are always solvable!)
-   - **`Account`** (`green` highlight, single-word/span + owned account matching/creation)
+   - **`Account`** (`green` highlight, **multi-word** toggleable — e.g. `HDFC` + `Bank` + `A/c` + `*4821` or `ICICI` + `Card` + `XX9012`, sorted by token index with owned account matching/creation)
 3. **Step 2 — Tap-Word Source Evidence Box:**
    - Source SMS / Alert rendered as tappable monospace word chips inside a `surface` frame (`ruleStrong` border). Tapping a word assigns it to the currently selected field and highlights it in that field's semantic color (automatically unassigning it from any previous field).
 4. **Optional Manual Fallback (Collapsed Disclosure):**
