@@ -11,12 +11,19 @@ import com.pocketfinancer.data.repository.AccountRepository
 import com.pocketfinancer.data.repository.SmsReviewRepository
 import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
+import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
+import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
 import com.pocketfinancer.ui.home.HomeSyncManager
+import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
+import com.pocketfinancer.ui.smsprocessing.activeSmsPipelineItem
+import com.pocketfinancer.ui.smsprocessing.isActiveInLiveEngine
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.SyncService
 import com.pocketfinancer.ui.home.SyncSmsItem
+import com.pocketfinancer.ui.home.activeHistoricalSmsForHome
 import com.pocketfinancer.ui.home.hasDiagnosticSourceEvidence
+import com.pocketfinancer.ui.home.historicalImportIsRunning
 import com.pocketfinancer.ui.home.manualSyncPreDispatchRejectionMessage
 import com.pocketfinancer.ui.home.manualSyncPresentationState
 import com.pocketfinancer.ui.home.sanitizedManualSyncState
@@ -32,6 +39,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +72,8 @@ class TransactionsViewModel @Inject constructor(
     private val transactionRepository: TransactionRepository,
     private val accountRepository: AccountRepository,
     private val syncManager: HomeSyncManager,
+    private val onboardingSyncManager: OnboardingSyncManager,
+    private val automaticSmsProcessingActivityStore: AutomaticSmsProcessingActivityStore,
     private val appFlowCoordinator: SlmAppFlowCoordinator,
     private val smsReviewRepository: SmsReviewRepository
 ) : ViewModel() {
@@ -102,6 +113,40 @@ class TransactionsViewModel @Inject constructor(
         scope = viewModelScope
     )
 
+    private val activeLiveSourceIds: StateFlow<Set<String>> = combine(
+        manualSyncUiState,
+        onboardingSyncManager.syncState
+            .map { state ->
+                historicalImportIsRunning(state) to activeHistoricalSmsForHome(state)?.candidateKey
+            }
+            .distinctUntilChanged(),
+        automaticSmsProcessingActivityStore.activity
+            .map { activity ->
+                activity?.takeIf { it.isActiveInLiveEngine() }?.owner?.candidateKey
+            }
+            .distinctUntilChanged()
+    ) { manualState, (historicalRunning, historicalCandidateKey), automaticCandidateKey ->
+        activeLiveSourceIdentities(
+            manualState = manualState,
+            historicalRunning = historicalRunning,
+            historicalCandidateKey = historicalCandidateKey,
+            automaticCandidateKey = automaticCandidateKey
+        )
+    }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptySet()
+        )
+
+    private val visibleProcessingOperations = combine(
+        smsReviewRepository.observeActiveOperations(),
+        activeLiveSourceIds
+    ) { operations, liveIds ->
+        deduplicateProcessingOperations(operations, liveIds)
+    }
+
     val uiState: StateFlow<TransactionsUiState> = combine(
         transactionRepository.getAllByDateDesc(),
         _activeSegment,
@@ -111,8 +156,8 @@ class TransactionsViewModel @Inject constructor(
         manualSyncUiState,
         _searchQuery,
         _sortOption,
-        _processingOperations,
-        _reviewCases
+        visibleProcessingOperations,
+        smsReviewRepository.observeOpenCases()
     ) { flowsArray ->
         val txs = flowsArray[0] as List<Transaction>
         val segment = flowsArray[1] as String
@@ -306,6 +351,58 @@ class TransactionsViewModel @Inject constructor(
             "The legacy extraction prompt is no longer used. Open Saved alert reviews to inspect the durable Decision Trace."
     }
 }
+
+internal fun activeLiveSourceIdentities(
+    manualState: HomeSyncState,
+    historicalRunning: Boolean,
+    historicalCandidateKey: String?,
+    automaticCandidateKey: String?
+): Set<String> = buildSet {
+    val activeManualItem = manualState.activeSmsPipelineItem()
+    if (activeManualItem != null) {
+        add(activeManualItem.sourceIdentity.opaqueCandidateKey)
+        if (activeManualItem.id.isNotBlank()) {
+            add(activeManualItem.id)
+        }
+    }
+    if (historicalRunning && !historicalCandidateKey.isNullOrBlank()) {
+        add(historicalCandidateKey)
+    }
+    if (!automaticCandidateKey.isNullOrBlank()) {
+        add(automaticCandidateKey)
+    }
+}
+
+internal fun activeLiveSourceIdentities(
+    manualState: HomeSyncState,
+    historicalRunning: Boolean,
+    historicalCandidateKey: String?,
+    automaticActivity: AutomaticSmsProcessingActivity?
+): Set<String> = activeLiveSourceIdentities(
+    manualState = manualState,
+    historicalRunning = historicalRunning,
+    historicalCandidateKey = historicalCandidateKey,
+    automaticCandidateKey = automaticActivity
+        ?.takeIf { it.isActiveInLiveEngine() }
+        ?.owner
+        ?.candidateKey
+)
+
+/**
+ * Suppresses any unsettled Room [SmsProcessingOperationEntity] whose canonical
+ * `sourceId` is already represented by the single live telemetry row so two
+ * cards never represent the same SMS, while genuinely distinct queued
+ * operations remain visible.
+ */
+internal fun deduplicateProcessingOperations(
+    operations: List<SmsProcessingOperationEntity>,
+    activeLiveSourceIds: Set<String>
+): List<SmsProcessingOperationEntity> =
+    if (activeLiveSourceIds.isEmpty()) {
+        operations
+    } else {
+        operations.filterNot { it.sourceId in activeLiveSourceIds }
+    }
 
 /**
  * Admits the complete financial write before it can create an account or

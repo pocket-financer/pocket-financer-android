@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,19 +53,14 @@ import com.pocketfinancer.pipeline.AutomaticSmsProcessingStage
 import com.pocketfinancer.setup.SetupImportStatus
 import com.pocketfinancer.ui.theme.*
 import com.pocketfinancer.ui.onboarding.HistoricalSmsProcessingActivity
-import com.pocketfinancer.ui.smsprocessing.SmsPipelineActivityCard
+import com.pocketfinancer.ui.smsprocessing.HomeLiveEngineStrip
+import com.pocketfinancer.ui.smsprocessing.LiveEngineActiveSummary
 import com.pocketfinancer.ui.smsprocessing.SmsPipelineCardUiModel
 import com.pocketfinancer.ui.smsprocessing.SmsPipelinePhase
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
-import com.pocketfinancer.ui.smsprocessing.SmsStopUiState
-import com.pocketfinancer.ui.smsprocessing.SmsTelemetryBottomSheet
-import com.pocketfinancer.ui.smsprocessing.SmsTelemetryPresenter
 import com.pocketfinancer.ui.smsprocessing.activeSmsPipelineItem
-import com.pocketfinancer.ui.smsprocessing.formatGroundedSelectorOutput
 import com.pocketfinancer.ui.smsprocessing.historicalSmsPipelineGapUiModel
 import com.pocketfinancer.ui.smsprocessing.ownsManualProcessingTarget
-import com.pocketfinancer.ui.smsprocessing.ownsAutomaticProcessingTarget
-import com.pocketfinancer.ui.smsprocessing.smsPipelineCardItem
 import com.pocketfinancer.ui.smsprocessing.toSmsPipelineCardUiModel
 import java.text.SimpleDateFormat
 import java.util.*
@@ -162,10 +158,45 @@ private fun HomeViewModel.stopRenderedSmsTarget(
     }
 }
 
+/**
+ * Returns `true` only when a genuine blocking setup or attention condition
+ * requires user action on Home (e.g., initial model download/setup, broken SMS
+ * permissions, paused/failed setup, retained review alerts, or recent errors).
+ * When healthy and idle — or while active scanning is already surfaced by the
+ * single compact [HomeLiveEngineStrip] — no stacked operational card appears.
+ */
+internal fun shouldShowBlockingSetupCard(state: HomeUiState): Boolean {
+    val setup = state.setupImportState
+    if (state.historicalImportPreparingModel || state.historicalImportFinishing) return true
+    if (state.upgradeRecommendation.isRunning) return true
+    if (!setup.modelPrepared) return true
+    if (setup.retainedReviewCount > 0) return true
+    if (setup.recentProcessingNeedsAttention) return true
+    if (
+        manualRecentSyncAvailable(setup.status) &&
+        setup.actionableError != null &&
+        (
+            setup.actionableError.code.startsWith("RECENT_") ||
+                setup.actionableError.code.startsWith("MANUAL_")
+            )
+    ) {
+        return true
+    }
+    return setup.status in setOf(
+        SetupImportStatus.NOT_STARTED,
+        SetupImportStatus.PERMISSION_NEEDED,
+        SetupImportStatus.DOWNLOADING,
+        SetupImportStatus.PAUSED,
+        SetupImportStatus.FAILED
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onNavigateToTab: (String) -> Unit,
+    activeLiveSummary: LiveEngineActiveSummary? = null,
+    onInspectLiveEngine: (SmsProcessingTarget?) -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -174,10 +205,6 @@ fun HomeScreen(
         viewModel.manualSyncUiState.collectAsStateWithLifecycle()
     val manualSyncPresentation by
         viewModel.manualSyncPresentation.collectSensitiveManualState()
-    val activeHistoricalSmsCard by
-        viewModel.activeHistoricalSmsCard.collectSensitiveNullableState()
-    val activeAutomaticSmsCard by
-        viewModel.automaticSmsPresentation.collectSensitiveNullableState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -185,34 +212,11 @@ fun HomeScreen(
     val pData = state.periodData[selectedPeriod] ?: PeriodData()
     val renderedManualSyncState =
         manualSyncPresentation ?: aggregateManualSyncState
-    val userInitiatedPipelineCard = homePipelineCardModel(
-        manualState = renderedManualSyncState,
-        manualStartPending = state.manualOperationStartPending,
-        historicalRunId = state.historicalImportRunId,
-        historicalActivity = activeHistoricalSmsCard,
-        historicalCancelling = state.historicalImportCancelling,
-        historicalFinishing = state.historicalImportFinishing,
-        historicalPreparingModel = state.historicalImportPreparingModel
-    )
-    val pipelineCards = homePipelineCardModels(
-        userInitiatedCard = userInitiatedPipelineCard,
-        automaticActivity = activeAutomaticSmsCard
-    )
-    var sheetTarget by remember { mutableStateOf<HomeSheetTarget?>(null) }
+    var showQueueSheet by remember { mutableStateOf(false) }
     var showModelDownloadConfirmation by remember { mutableStateOf(false) }
     var showHowThisWorks by remember { mutableStateOf(false) }
     var pendingBackgroundAction by remember {
         mutableStateOf<(() -> Unit)?>(null)
-    }
-
-    LaunchedEffect(state.historicalImportRunId) {
-        val target = sheetTarget
-        if (
-            target is HomeSheetTarget.Historical &&
-            target.processingTarget.runId != state.historicalImportRunId
-        ) {
-            sheetTarget = null
-        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -392,72 +396,44 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                item {
-                    SetupImportCard(
-                        state = state.setupImportState,
-                        downloadState = state.modelDownloadState,
-                        isCancelling = state.historicalImportCancelling,
-                        isFinishing = state.historicalImportFinishing,
-                        isPreparingModel =
-                            state.historicalImportPreparingModel,
-                        modelUpgradeRunning =
-                            state.upgradeRecommendation.isRunning,
-                        automaticProcessingEnabled =
-                            state.automaticProcessingEnabled,
-                        setupActionsEnabled =
-                            !state.manualSmsOperationRunning &&
-                                !state.manualOperationStartPending,
-                        onAction = onSetupAction,
-                        onHowThisWorks = { showHowThisWorks = true }
-                    )
-                }
-
-                pipelineCards.forEach { model ->
-                    val renderedTarget = model.target
-                    val automatic =
-                        renderedTarget is SmsProcessingTarget.Automatic
-                    item(
-                        key = if (automatic) {
-                            "automatic-sms-pipeline:" +
-                                "${renderedTarget.runId}:${renderedTarget.candidateKey}"
-                        } else {
-                            "active-sms-pipeline"
-                        }
-                    ) {
-                        SmsPipelineActivityCard(
-                            model = model,
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            onInspect = { target ->
-                                sheetTarget = target.toHomeSheetTarget()
-                            },
-                            onStop = if (automatic) {
-                                {}
-                            } else {
-                                viewModel::stopRenderedSmsTarget
-                            }
+                if (!state.primaryCurrencyConfirmed) {
+                    item(key = "home-unconfirmed-currency-banner") {
+                        UnconfirmedPrimaryCurrencyBanner(
+                            onOpenSettings = { onNavigateToTab("settings") },
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
                 }
 
-                if (
-                    renderedManualSyncState.status in setOf(
-                        HomeSyncState.Status.SCANNING,
-                        HomeSyncState.Status.SYNCING,
-                        HomeSyncState.Status.CANCELLING
-                    ) &&
-                    renderedManualSyncState.queue.isNotEmpty() &&
-                    !state.historicalImportRunning
-                ) {
-                    item(key = "manual-sms-queue-action") {
-                        OutlinedButton(
-                            onClick = { sheetTarget = HomeSheetTarget.Queue },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text("Review recent scan queue")
-                        }
+                if (shouldShowBlockingSetupCard(state)) {
+                    item(key = "home-blocking-setup-card") {
+                        SetupImportCard(
+                            state = state.setupImportState,
+                            downloadState = state.modelDownloadState,
+                            isCancelling = state.historicalImportCancelling,
+                            isFinishing = state.historicalImportFinishing,
+                            isPreparingModel =
+                                state.historicalImportPreparingModel,
+                            modelUpgradeRunning =
+                                state.upgradeRecommendation.isRunning,
+                            automaticProcessingEnabled =
+                                state.automaticProcessingEnabled,
+                            setupActionsEnabled =
+                                !state.manualSmsOperationRunning &&
+                                    !state.manualOperationStartPending,
+                            onAction = onSetupAction,
+                            onHowThisWorks = { showHowThisWorks = true }
+                        )
+                    }
+                }
+
+                activeLiveSummary?.let { summary ->
+                    item(key = "home-live-engine-strip") {
+                        HomeLiveEngineStrip(
+                            summary = summary,
+                            onInspect = onInspectLiveEngine,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
                     }
                 }
 
@@ -609,10 +585,7 @@ fun HomeScreen(
 
                 // ── Sync Banner ──
                 if (
-                    (
-                        userInitiatedPipelineCard == null ||
-                            renderedManualSyncState.status == HomeSyncState.Status.DONE
-                        ) &&
+                    activeLiveSummary == null &&
                     renderedManualSyncState.status in setOf(
                         HomeSyncState.Status.IDLE,
                         HomeSyncState.Status.DONE
@@ -635,7 +608,7 @@ fun HomeScreen(
                                 }
                             },
                             onOpenQueue = {
-                                sheetTarget = HomeSheetTarget.Queue
+                                showQueueSheet = true
                             },
                             onCheckForUnsynced = {
                                 requestNotificationThenRun {
@@ -870,86 +843,29 @@ fun HomeScreen(
                 .padding(16.dp)
         )
 
-        when (val target = sheetTarget) {
-            HomeSheetTarget.Queue -> {
-                ModalBottomSheet(
-                    onDismissRequest = { sheetTarget = null },
-                    sheetState = rememberModalBottomSheetState(
-                        skipPartiallyExpanded = true
-                    ),
-                    containerColor = M3_SurfaceContainer,
-                    contentColor = M3_OnSurface
-                ) {
-                    SmsQueueContent(
-                        syncState = renderedManualSyncState,
-                        onClose = { sheetTarget = null },
-                        onItemClick = { item ->
-                            sheetTarget = HomeSheetTarget.Manual(
-                                manualQueueItemTarget(
-                                    state = renderedManualSyncState,
-                                    item = item
-                                ),
-                                returnToQueue = true
+        if (showQueueSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showQueueSheet = false },
+                sheetState = rememberModalBottomSheetState(
+                    skipPartiallyExpanded = true
+                ),
+                containerColor = PocketFinancerTheme.colors.canvas,
+                contentColor = PocketFinancerTheme.colors.inkPrimary
+            ) {
+                SmsQueueContent(
+                    syncState = renderedManualSyncState,
+                    onClose = { showQueueSheet = false },
+                    onItemClick = { item ->
+                        showQueueSheet = false
+                        onInspectLiveEngine(
+                            manualQueueItemTarget(
+                                state = renderedManualSyncState,
+                                item = item
                             )
-                        }
-                    )
-                }
-            }
-
-            is HomeSheetTarget.Manual -> {
-                HomeManualTelemetrySheet(
-                    requestedTarget = target.processingTarget,
-                    stateFlow = viewModel.manualSyncTelemetry,
-                    viewModel = viewModel,
-                    onStop = viewModel::stopRenderedSmsTarget,
-                    onTargetExpired = {
-                        sheetTarget = if (target.returnToQueue) {
-                            HomeSheetTarget.Queue
-                        } else {
-                            null
-                        }
-                    },
-                    onClose = {
-                        if (target.returnToQueue) {
-                            sheetTarget = HomeSheetTarget.Queue
-                        } else {
-                            // Preserve the terminal acknowledgement boundary
-                            // from the old log drawer. The state owner ignores
-                            // resets until the manual operation has settled.
-                            viewModel.resetSyncState()
-                            sheetTarget = null
-                        }
+                        )
                     }
                 )
             }
-
-            is HomeSheetTarget.Historical -> {
-                HomeHistoricalTelemetrySheet(
-                    requestedTarget = target.processingTarget,
-                    currentRunId = state.historicalImportRunId,
-                    currentCandidateKey = activeHistoricalSmsCard?.candidateKey,
-                    activityFlow = viewModel.activeHistoricalSms,
-                    viewModel = viewModel,
-                    isStopping = state.historicalImportCancelling,
-                    canStop = state.historicalImportCancellationAllowed,
-                    isFinishing = state.historicalImportFinishing,
-                    onStop = viewModel::stopRenderedSmsTarget,
-                    onClose = { sheetTarget = null }
-                )
-            }
-
-
-            is HomeSheetTarget.Automatic -> {
-                HomeAutomaticTelemetrySheet(
-                    requestedTarget = target.processingTarget,
-                    currentOwner = activeAutomaticSmsCard?.owner,
-                    activityFlow = viewModel.automaticSmsTelemetry,
-                    viewModel = viewModel,
-                    onClose = { sheetTarget = null }
-                )
-            }
-
-            null -> Unit
         }
     }
 
@@ -1038,115 +954,6 @@ internal fun manualTelemetryTargetIsCurrent(
     is SmsProcessingTarget.Historical -> false
 }
 
-@Composable
-private fun HomeManualTelemetrySheet(
-    requestedTarget: SmsProcessingTarget,
-    stateFlow: StateFlow<HomeSyncState>,
-    viewModel: HomeViewModel,
-    onStop: (SmsProcessingTarget) -> Unit,
-    onTargetExpired: () -> Unit,
-    onClose: () -> Unit
-) {
-    val syncState by stateFlow.collectSensitiveManualState()
-    val currentState = syncState ?: return
-
-    LaunchedEffect(
-        requestedTarget,
-        currentState.activeRunId,
-        currentState.status,
-        currentState.queue
-    ) {
-        if (!manualTelemetryTargetIsCurrent(requestedTarget, currentState)) {
-            onTargetExpired()
-        }
-    }
-    if (!manualTelemetryTargetIsCurrent(requestedTarget, currentState)) return
-
-    val candidate = when (requestedTarget) {
-        is SmsProcessingTarget.Automatic -> null
-        is SmsProcessingTarget.ManualRecent ->
-            currentState.activeSmsPipelineItem()?.takeIf {
-                it.id == requestedTarget.candidateKey
-            }
-        is SmsProcessingTarget.ManualResult ->
-            currentState.queue.firstOrNull {
-                it.id == requestedTarget.candidateKey
-            }
-        is SmsProcessingTarget.Historical -> null
-    }
-
-    val model = if (candidate != null) {
-        val filterLogs = remember(
-            candidate.id,
-            candidate.sender,
-            candidate.body,
-            candidate.status
-        ) { viewModel.getFilterLogs(candidate) }
-        val cacheLogs = remember(
-            candidate.id,
-            candidate.sender,
-            candidate.body,
-            candidate.status
-        ) { viewModel.getKvCacheLogs(candidate) }
-        val slmPrompt = remember(
-            candidate.id,
-            candidate.sender,
-            candidate.body,
-            candidate.status
-        ) { viewModel.getSlmPrompt(candidate) }
-        SmsTelemetryPresenter.manual(
-            state = currentState,
-            sms = candidate,
-            filterLogs = filterLogs,
-            cacheLogs = cacheLogs,
-            slmPrompt = slmPrompt,
-            parseJson = ::formatGroundedSelectorOutput,
-            target = requestedTarget
-        )
-    } else {
-        val target = requestedTarget as? SmsProcessingTarget.ManualRecent
-            ?: return
-        val gapTarget = SmsProcessingTarget.ManualRecent(
-            runId = target.runId,
-            candidateKey = null
-        )
-        val phase = when (currentState.status) {
-            HomeSyncState.Status.SCANNING -> SmsPipelinePhase.SCANNING
-            HomeSyncState.Status.CANCELLING -> SmsPipelinePhase.STOPPING
-            else -> SmsPipelinePhase.PROCESSING
-        }
-        val stopState = when {
-            currentState.activeRunId != target.runId ->
-                SmsStopUiState.HIDDEN
-            currentState.status == HomeSyncState.Status.CANCELLING ->
-                SmsStopUiState.STOPPING
-            currentState.status in setOf(
-                HomeSyncState.Status.SCANNING,
-                HomeSyncState.Status.SYNCING
-            ) -> SmsStopUiState.AVAILABLE
-            else -> SmsStopUiState.HIDDEN
-        }
-        SmsTelemetryPresenter.gap(
-            target = gapTarget,
-            phase = phase,
-            stopState = stopState,
-            title = if (phase == SmsPipelinePhase.SCANNING) {
-                "Scanning recent messages"
-            } else {
-                "Preparing next message"
-            }
-        )
-    }
-
-    key(model.target.candidateKey ?: "manual-gap") {
-        SmsTelemetryBottomSheet(
-            model = model,
-            onStop = onStop,
-            onClose = onClose
-        )
-    }
-}
-
 internal fun automaticTelemetryTargetIsCurrent(
     requestedTarget: SmsProcessingTarget.Automatic,
     currentOwner: AutomaticSmsProcessingOwner?
@@ -1154,159 +961,48 @@ internal fun automaticTelemetryTargetIsCurrent(
     currentOwner.claimToken == requestedTarget.claimToken
 
 @Composable
-private fun HomeAutomaticTelemetrySheet(
-    requestedTarget: SmsProcessingTarget.Automatic,
-    currentOwner: AutomaticSmsProcessingOwner?,
-    activityFlow: Flow<AutomaticSmsProcessingActivity?>,
-    viewModel: HomeViewModel,
-    onClose: () -> Unit
+private fun UnconfirmedPrimaryCurrencyBanner(
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val rawActivity by activityFlow.collectSensitiveNullableState()
-    val targetIsCurrent = automaticTelemetryTargetIsCurrent(
-        requestedTarget = requestedTarget,
-        currentOwner = currentOwner
-    )
-    LaunchedEffect(requestedTarget, currentOwner) {
-        if (!targetIsCurrent) onClose()
-    }
-    if (!targetIsCurrent) return
-
-    val activity = rawActivity?.takeIf {
-        it.ownsAutomaticProcessingTarget(requestedTarget)
-    } ?: return
-    val filterLogs = remember(
-        activity.owner,
-        activity.sender,
-        activity.body,
-        activity.filterResult
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenSettings),
+        color = colors.vermilionSoft.compositeOver(colors.surface),
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        border = BorderStroke(DirectionBRadii.hairline, colors.vermilion.copy(alpha = 0.35f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
-        when (activity.filterResult) {
-            AutomaticSmsFilterResult.PASSED,
-            AutomaticSmsFilterResult.REJECTED ->
-                viewModel.getAutomaticFilterLogs(activity)
-            null -> listOf(
-                if (activity.stage == AutomaticSmsProcessingStage.FILTERING) {
-                    "The deterministic SMS filter is running."
-                } else {
-                    "The deterministic SMS filter has not completed yet."
-                }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "PRIMARY CURRENCY UNCONFIRMED",
+                    color = colors.vermilion,
+                    style = AppTypography.eyebrowBold
+                )
+                Text(
+                    text = "Confirm your primary currency in Settings before automatic extraction.",
+                    color = colors.inkPrimary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Settings →",
+                color = colors.vermilion,
+                style = AppTypography.eyebrowBold,
+                maxLines = 1
             )
         }
-    }
-    val promptAvailable = activity.grammarEnabled != null
-    val slmPrompt = remember(
-        activity.owner,
-        activity.sender,
-        activity.body,
-        promptAvailable,
-        activity.filterResult
-    ) {
-        when {
-            promptAvailable -> viewModel.getAutomaticPromptContent(activity)
-            activity.filterResult == AutomaticSmsFilterResult.REJECTED ->
-                "No prompt was supplied because local filtering rejected this message."
-            else ->
-                "The extraction prompt has not been supplied to the runtime yet."
-        }
-    }
-    val model = SmsTelemetryPresenter.automatic(
-        activity = activity,
-        filterLogs = filterLogs,
-        slmPrompt = slmPrompt,
-        parseJson = ::formatGroundedSelectorOutput,
-        target = requestedTarget
-    )
-
-    key("${requestedTarget.claimToken}:${requestedTarget.candidateKey}") {
-        SmsTelemetryBottomSheet(
-            model = model,
-            onStop = {},
-            onClose = onClose
-        )
-    }
-}
-
-@Composable
-private fun HomeHistoricalTelemetrySheet(
-    requestedTarget: SmsProcessingTarget.Historical,
-    currentRunId: String?,
-    currentCandidateKey: String?,
-    activityFlow: Flow<HistoricalSmsProcessingActivity?>,
-    viewModel: HomeViewModel,
-    isStopping: Boolean,
-    canStop: Boolean,
-    isFinishing: Boolean,
-    onStop: (SmsProcessingTarget) -> Unit,
-    onClose: () -> Unit
-) {
-    val historicalActivity by
-        activityFlow.collectSensitiveNullableState()
-
-    val targetIsCurrent = historicalTelemetryTargetIsCurrent(
-        requestedTarget = requestedTarget,
-        currentRunId = currentRunId,
-        currentCandidateKey = currentCandidateKey
-    )
-    LaunchedEffect(
-        requestedTarget,
-        currentRunId,
-        currentCandidateKey
-    ) {
-        if (!targetIsCurrent) onClose()
-    }
-    if (!targetIsCurrent) return
-
-    val stopState = when {
-        isStopping -> SmsStopUiState.STOPPING
-        isFinishing -> SmsStopUiState.COMMIT_UNAVAILABLE
-        canStop -> SmsStopUiState.AVAILABLE
-        else -> SmsStopUiState.HIDDEN
-    }
-    val activity = historicalActivity?.takeIf {
-        it.candidateKey == requestedTarget.candidateKey
-    }
-    val model = if (requestedTarget.candidateKey != null) {
-        activity ?: return
-        val historicalFilterLogs = remember(
-            activity.candidateKey,
-            activity.sender,
-            activity.body
-        ) {
-            viewModel.getHistoricalFilterLogs(activity)
-        }
-        val historicalPrompt = remember(
-            activity.candidateKey,
-            activity.sender,
-            activity.body
-        ) {
-            viewModel.getHistoricalPromptContent(activity)
-        }
-        SmsTelemetryPresenter.historical(
-            activity = activity,
-            runId = requestedTarget.runId,
-            filterLogs = historicalFilterLogs,
-            slmPrompt = historicalPrompt,
-            parseJson = ::formatGroundedSelectorOutput,
-            stopState = stopState
-        )
-    } else {
-        SmsTelemetryPresenter.gap(
-            target = requestedTarget,
-            phase = when {
-                isStopping -> SmsPipelinePhase.STOPPING
-                isFinishing -> SmsPipelinePhase.FINISHING
-                else -> SmsPipelinePhase.PROCESSING
-            },
-            stopState = stopState
-        )
-    }
-
-    key(model.target.candidateKey ?: "historical-gap") {
-        SmsTelemetryBottomSheet(
-            model = model,
-            onStop = onStop,
-            onClose = onClose
-        )
     }
 }
 

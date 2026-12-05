@@ -45,21 +45,12 @@ import com.pocketfinancer.data.model.Account
 import com.pocketfinancer.data.repository.CurrencyScaleRegistry
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.collectSensitiveManualState
-import com.pocketfinancer.ui.smsprocessing.SmsPipelineActivityCard
-import com.pocketfinancer.ui.smsprocessing.SmsPipelinePhase
+import com.pocketfinancer.ui.smsprocessing.LiveEngineActiveSummary
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
-import com.pocketfinancer.ui.smsprocessing.SmsStopUiState
-import com.pocketfinancer.ui.smsprocessing.SmsTelemetryBottomSheet
-import com.pocketfinancer.ui.smsprocessing.SmsTelemetryPresenter
-import com.pocketfinancer.ui.smsprocessing.activeSmsPipelineItem
-import com.pocketfinancer.ui.smsprocessing.formatGroundedSelectorOutput
-import com.pocketfinancer.ui.smsprocessing.ownsManualProcessingTarget
-import com.pocketfinancer.ui.smsprocessing.smsPipelineCardItem
-import com.pocketfinancer.ui.smsprocessing.toSmsPipelineCardUiModel
+import com.pocketfinancer.ui.smsprocessing.TransactionsLiveEngineRow
 import com.pocketfinancer.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.*
-import kotlinx.coroutines.flow.StateFlow
 
 private fun nativeStageLabel(state: String): String = when (state) {
     "ready" -> "Alert saved"
@@ -77,6 +68,8 @@ private fun nativeStageLabel(state: String): String = when (state) {
 fun TransactionsScreen(
     onNavigateToTab: (String) -> Unit = {},
     onOpenReview: (String) -> Unit = {},
+    activeLiveSummary: LiveEngineActiveSummary? = null,
+    onInspectLiveEngine: (SmsProcessingTarget?) -> Unit = {},
     viewModel: TransactionsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -86,9 +79,6 @@ fun TransactionsScreen(
         viewModel.manualSyncPresentation.collectSensitiveManualState()
     val renderedManualSyncState =
         manualSyncPresentation ?: aggregateManualSyncState
-    var selectedProcessingTarget by remember {
-        mutableStateOf<SmsProcessingTarget?>(null)
-    }
     var isSearching by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -404,12 +394,13 @@ fun TransactionsScreen(
                 state.transactions.groupBy { formatDateKey(it.date) }
             }
 
-            val pipelineCard = renderedManualSyncState.toSmsPipelineCardUiModel()
             val hasNativeWork =
-                state.processingOperations.isNotEmpty() || state.reviewCases.isNotEmpty()
+                activeLiveSummary != null ||
+                    state.processingOperations.isNotEmpty() ||
+                    state.reviewCases.isNotEmpty()
             val showEmptyState = !hasNativeWork && shouldShowTransactionsEmptyState(
                 hasTransactions = state.transactions.isNotEmpty(),
-                hasSyncCard = pipelineCard != null,
+                hasSyncCard = false,
                 syncStatus = renderedManualSyncState.status
             )
 
@@ -432,12 +423,26 @@ fun TransactionsScreen(
                         .fillMaxSize()
                         .weight(1f)
                 ) {
+                    activeLiveSummary?.let { summary ->
+                        item(key = "transactions-live-engine-row") {
+                            TransactionsLiveEngineRow(
+                                summary = summary,
+                                onInspect = onInspectLiveEngine,
+                                modifier = Modifier.padding(
+                                    horizontal = 16.dp,
+                                    vertical = 6.dp
+                                )
+                            )
+                        }
+                    }
+
                     if (state.processingOperations.isNotEmpty()) {
                         item(key = "native-processing-header") {
                             Text(
-                                "Processing",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                "Queued Locally",
+                                style = AppTypography.eyebrowBold,
+                                color = PocketFinancerTheme.colors.inkMuted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                             )
                         }
                         items(
@@ -445,18 +450,31 @@ fun TransactionsScreen(
                             key = { index -> state.processingOperations[index].id }
                         ) { index ->
                             val operation = state.processingOperations[index]
-                            Card(
+                            Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                                colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainerLow)
+                                color = PocketFinancerTheme.colors.surface,
+                                shape = RoundedCornerShape(DirectionBRadii.row),
+                                border = BorderStroke(
+                                    DirectionBRadii.hairline,
+                                    PocketFinancerTheme.colors.rule
+                                ),
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp
                             ) {
-                                Column(Modifier.padding(16.dp)) {
-                                    Text(nativeStageLabel(operation.state), fontWeight = FontWeight.SemiBold)
+                                Column(Modifier.padding(12.dp)) {
                                     Text(
-                                        "Saved locally · on-device processing",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = M3_OnSurfaceVariant
+                                        text = nativeStageLabel(operation.state),
+                                        color = PocketFinancerTheme.colors.inkPrimary,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                    Text(
+                                        text = "Saved locally · queued for on-device processing",
+                                        style = AppTypography.timestamp,
+                                        color = PocketFinancerTheme.colors.inkMuted
                                     )
                                 }
                             }
@@ -491,25 +509,6 @@ fun TransactionsScreen(
                                     )
                                 }
                             }
-                        }
-                    }
-                    pipelineCard?.let { model ->
-                        item(key = "manual-sms-pipeline") {
-                            SmsPipelineActivityCard(
-                                model = model,
-                                modifier = Modifier.padding(
-                                    horizontal = 16.dp,
-                                    vertical = 4.dp
-                                ),
-                                onInspect = { target ->
-                                    selectedProcessingTarget = target
-                                },
-                                onStop = { target ->
-                                    if (target is SmsProcessingTarget.ManualRecent) {
-                                        viewModel.stopManualSync(target)
-                                    }
-                                }
-                            )
                         }
                     }
 
@@ -1218,151 +1217,8 @@ fun TransactionsScreen(
                 }
             }
         }
-
-        // ── Shared telemetry details bottom sheet ──
-        val processingTarget = selectedProcessingTarget
-        when (processingTarget) {
-            null -> Unit
-            is SmsProcessingTarget.Automatic,
-            is SmsProcessingTarget.Historical -> {
-                LaunchedEffect(processingTarget) {
-                    selectedProcessingTarget = null
-                }
-            }
-            else -> TransactionsManualTelemetrySheet(
-                requestedTarget = processingTarget,
-                stateFlow = viewModel.manualSyncTelemetry,
-                viewModel = viewModel,
-                onTargetExpired = { selectedProcessingTarget = null },
-                onStop = { target ->
-                    if (target is SmsProcessingTarget.ManualRecent) {
-                        viewModel.stopManualSync(target)
-                    }
-                },
-                onClose = {
-                    viewModel.resetSyncState()
-                    selectedProcessingTarget = null
-                }
-            )
-        }
     }
 }
-}
-
-@Composable
-private fun TransactionsManualTelemetrySheet(
-    requestedTarget: SmsProcessingTarget,
-    stateFlow: StateFlow<HomeSyncState>,
-    viewModel: TransactionsViewModel,
-    onTargetExpired: () -> Unit,
-    onStop: (SmsProcessingTarget) -> Unit,
-    onClose: () -> Unit
-) {
-    val syncState by stateFlow.collectSensitiveManualState()
-    val currentState = syncState ?: return
-
-    val targetIsCurrent = when (requestedTarget) {
-        is SmsProcessingTarget.Automatic -> false
-        is SmsProcessingTarget.ManualRecent ->
-            currentState.ownsManualProcessingTarget(requestedTarget)
-        is SmsProcessingTarget.ManualResult ->
-            currentState.queue.any {
-                it.id == requestedTarget.candidateKey && it.status != "syncing"
-            }
-        is SmsProcessingTarget.Historical -> false
-    }
-    LaunchedEffect(
-        requestedTarget,
-        currentState.activeRunId,
-        currentState.status,
-        currentState.queue
-    ) {
-        if (!targetIsCurrent) onTargetExpired()
-    }
-    if (!targetIsCurrent) return
-
-    val candidate = when (requestedTarget) {
-        is SmsProcessingTarget.Automatic -> null
-        is SmsProcessingTarget.ManualRecent ->
-            currentState.activeSmsPipelineItem()?.takeIf {
-                it.id == requestedTarget.candidateKey
-            }
-        is SmsProcessingTarget.ManualResult ->
-            currentState.queue.firstOrNull {
-                it.id == requestedTarget.candidateKey
-            }
-        is SmsProcessingTarget.Historical -> null
-    }
-
-    val model = if (candidate != null) {
-        val filterLogs = remember(
-            candidate.id,
-            candidate.sender,
-            candidate.body,
-            candidate.status
-        ) { viewModel.getFilterLogs(candidate) }
-        val cacheLogs = remember(
-            candidate.id,
-            candidate.sender,
-            candidate.body,
-            candidate.status
-        ) { viewModel.getKvCacheLogs(candidate) }
-        val slmPrompt = remember(
-            candidate.id,
-            candidate.sender,
-            candidate.body,
-            candidate.status
-        ) { viewModel.getSlmPrompt(candidate) }
-        SmsTelemetryPresenter.manual(
-            state = currentState,
-            sms = candidate,
-            filterLogs = filterLogs,
-            cacheLogs = cacheLogs,
-            slmPrompt = slmPrompt,
-            parseJson = ::formatGroundedSelectorOutput,
-            target = requestedTarget
-        )
-    } else {
-        val target = requestedTarget as? SmsProcessingTarget.ManualRecent
-            ?: return
-        val gapTarget = SmsProcessingTarget.ManualRecent(
-            runId = target.runId,
-            candidateKey = null
-        )
-        val phase = when (currentState.status) {
-            HomeSyncState.Status.SCANNING -> SmsPipelinePhase.SCANNING
-            HomeSyncState.Status.CANCELLING -> SmsPipelinePhase.STOPPING
-            else -> SmsPipelinePhase.PROCESSING
-        }
-        val stopState = when {
-            currentState.activeRunId != target.runId -> SmsStopUiState.HIDDEN
-            currentState.status == HomeSyncState.Status.CANCELLING ->
-                SmsStopUiState.STOPPING
-            currentState.status in setOf(
-                HomeSyncState.Status.SCANNING,
-                HomeSyncState.Status.SYNCING
-            ) -> SmsStopUiState.AVAILABLE
-            else -> SmsStopUiState.HIDDEN
-        }
-        SmsTelemetryPresenter.gap(
-            target = gapTarget,
-            phase = phase,
-            stopState = stopState,
-            title = if (phase == SmsPipelinePhase.SCANNING) {
-                "Scanning recent messages"
-            } else {
-                "Preparing next message"
-            }
-        )
-    }
-
-    key(model.target.candidateKey ?: "manual-gap") {
-        SmsTelemetryBottomSheet(
-            model = model,
-            onStop = onStop,
-            onClose = onClose
-        )
-    }
 }
 
 internal fun shouldShowTransactionsEmptyState(

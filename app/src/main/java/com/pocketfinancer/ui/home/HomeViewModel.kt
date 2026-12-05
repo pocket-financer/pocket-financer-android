@@ -7,6 +7,7 @@ import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.SlmAppFlowState
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -78,7 +79,8 @@ data class HomeUiState(
     val manualSmsOperationRunning: Boolean = false,
     val manualOperationStartPending: Boolean = false,
     val automaticProcessingEnabled: Boolean =
-        AutomaticProcessingPreferences.DEFAULT_ENABLED
+        AutomaticProcessingPreferences.DEFAULT_ENABLED,
+    val primaryCurrencyConfirmed: Boolean = true
 )
 
 /**
@@ -392,11 +394,16 @@ class HomeViewModel @Inject constructor(
     private val automaticProcessingPreferences:
         AutomaticProcessingPreferences,
     private val automaticSmsProcessingActivityStore:
-        AutomaticSmsProcessingActivityStore
+        AutomaticSmsProcessingActivityStore,
+    private val processingConfigurationRepository:
+        ProcessingConfigurationRepository
 ) : ViewModel() {
 
     private val _selectedPeriod = MutableStateFlow("Day")
     val selectedPeriod: StateFlow<String> = _selectedPeriod.asStateFlow()
+    private val _primaryCurrencyConfirmed = MutableStateFlow(
+        processingConfigurationRepository.confirmedPrimaryCurrency() != null
+    )
     private var requestedManualServiceRunId: String? = null
 
     val activeHistoricalSms: Flow<HistoricalSmsProcessingActivity?> =
@@ -439,7 +446,8 @@ class HomeViewModel @Inject constructor(
         setupImportStore.state,
         automaticProcessingPreferences.enabled,
         appFlowCoordinator.state,
-        syncManager.manualOperationReservation
+        syncManager.manualOperationReservation,
+        _primaryCurrencyConfirmed
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
         val txs = flows[0] as List<Transaction>
@@ -454,6 +462,7 @@ class HomeViewModel @Inject constructor(
         val appFlowState = flows[8] as SlmAppFlowState
         val manualOperationStartPending =
             (flows[9] as ManualOperationReservation?) != null
+        val primaryCurrencyConfirmed = flows[10] as Boolean
 
         val periodDataMap = calculatePeriodData(txs)
         val device = deviceCapabilities.assessDevice()
@@ -561,7 +570,8 @@ class HomeViewModel @Inject constructor(
                     !onboardingSyncState.isCancelling,
             manualSmsOperationRunning = manualSmsOperationRunning,
             manualOperationStartPending = manualOperationStartPending,
-            automaticProcessingEnabled = automaticProcessingEnabled
+            automaticProcessingEnabled = automaticProcessingEnabled,
+            primaryCurrencyConfirmed = primaryCurrencyConfirmed
         )
     }.stateIn(
         scope = viewModelScope,
@@ -770,6 +780,8 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refreshPermissionHealth() {
+        _primaryCurrencyConfirmed.value =
+            processingConfigurationRepository.confirmedPrimaryCurrency() != null
         reconcilePreparedModelAvailability()
         reconcileSmsPermission(smsRepository.hasPermissions())
     }
