@@ -63,7 +63,8 @@ data class TransactionsUiState(
     val searchQuery: String = "",
     val sortOption: SortOption = SortOption.DATE_DESC,
     val processingOperations: List<SmsProcessingOperationEntity> = emptyList(),
-    val reviewCases: List<SmsReviewCaseEntity> = emptyList()
+    val reviewCases: List<SmsReviewCaseEntity> = emptyList(),
+    val highlightedDateIso: String? = null
 )
 
 @HiltViewModel
@@ -92,6 +93,9 @@ class TransactionsViewModel @Inject constructor(
 
     private val _sortOption = MutableStateFlow(SortOption.DATE_DESC)
     val sortOption: StateFlow<SortOption> = _sortOption.asStateFlow()
+
+    private val _highlightedDateIso = MutableStateFlow<String?>(null)
+    val highlightedDateIso: StateFlow<String?> = _highlightedDateIso.asStateFlow()
 
     private val _processingOperations = MutableStateFlow<List<SmsProcessingOperationEntity>>(emptyList())
     private val _reviewCases = MutableStateFlow<List<SmsReviewCaseEntity>>(emptyList())
@@ -157,7 +161,8 @@ class TransactionsViewModel @Inject constructor(
         _searchQuery,
         _sortOption,
         visibleProcessingOperations,
-        smsReviewRepository.observeOpenCases()
+        smsReviewRepository.observeOpenCases(),
+        _highlightedDateIso
     ) { flowsArray ->
         val txs = flowsArray[0] as List<Transaction>
         val segment = flowsArray[1] as String
@@ -169,6 +174,7 @@ class TransactionsViewModel @Inject constructor(
         val sort = flowsArray[7] as SortOption
         val processing = flowsArray[8] as List<SmsProcessingOperationEntity>
         val reviews = flowsArray[9] as List<SmsReviewCaseEntity>
+        val highlightedDate = flowsArray[10] as String?
 
         val filteredBySegment = when (segment) {
             "Debits" -> txs.filter { it.type == TransactionType.DEBIT }
@@ -208,7 +214,8 @@ class TransactionsViewModel @Inject constructor(
             searchQuery = query,
             sortOption = sort,
             processingOperations = processing,
-            reviewCases = reviews
+            reviewCases = reviews,
+            highlightedDateIso = highlightedDate
         )
     }
     .stateIn(
@@ -218,6 +225,7 @@ class TransactionsViewModel @Inject constructor(
     )
 
     fun updateSegment(segment: String) {
+        _highlightedDateIso.value = null
         _activeSegment.value = segment
     }
 
@@ -226,15 +234,35 @@ class TransactionsViewModel @Inject constructor(
     }
 
     fun selectAccount(accountId: String) {
+        _highlightedDateIso.value = null
         _selectedAccountId.value = accountId
     }
 
     fun updateSearchQuery(query: String) {
+        _highlightedDateIso.value = null
         _searchQuery.value = query
     }
 
     fun updateSortOption(option: SortOption) {
+        _highlightedDateIso.value = null
         _sortOption.value = option
+    }
+
+    /**
+     * Clears any active segment, account, search, or sort filters that could
+     * hide the target date jumped to from the Home heatmap, then marks
+     * [isoDate] as the highlighted date header.
+     */
+    fun prepareTimelineJumpToDate(isoDate: String) {
+        _activeSegment.value = "All"
+        _selectedAccountId.value = "All"
+        _searchQuery.value = ""
+        _sortOption.value = SortOption.DATE_DESC
+        _highlightedDateIso.value = isoDate
+    }
+
+    fun clearHighlightedDate() {
+        _highlightedDateIso.value = null
     }
 
     fun refreshNativeWork() {

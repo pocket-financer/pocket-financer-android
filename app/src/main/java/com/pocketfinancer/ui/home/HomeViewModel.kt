@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.SlmAppFlowState
+import com.pocketfinancer.data.model.Account
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.AccountRepository
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -80,7 +82,11 @@ data class HomeUiState(
     val manualOperationStartPending: Boolean = false,
     val automaticProcessingEnabled: Boolean =
         AutomaticProcessingPreferences.DEFAULT_ENABLED,
-    val primaryCurrencyConfirmed: Boolean = true
+    val primaryCurrency: String = "INR",
+    val primaryCurrencyConfirmed: Boolean = true,
+    val heatmapState: CashFlowHeatmapState = CashFlowHeatmapState(),
+    val monthlyStatement: MonthlyStatementData? = null,
+    val selectedTransaction: Transaction? = null
 )
 
 /**
@@ -382,6 +388,7 @@ internal fun HomeSyncState.ownsManualStopTarget(
 class HomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val transactionRepository: TransactionRepository,
+    private val accountRepository: AccountRepository,
     private val syncManager: HomeSyncManager,
     private val modelStorage: SlmModelStorage,
     private val deviceCapabilities: DeviceCapabilities,
@@ -401,9 +408,17 @@ class HomeViewModel @Inject constructor(
 
     private val _selectedPeriod = MutableStateFlow("Day")
     val selectedPeriod: StateFlow<String> = _selectedPeriod.asStateFlow()
+    private val _primaryCurrency = MutableStateFlow(
+        processingConfigurationRepository.confirmedPrimaryCurrency() ?: "INR"
+    )
     private val _primaryCurrencyConfirmed = MutableStateFlow(
         processingConfigurationRepository.confirmedPrimaryCurrency() != null
     )
+    private val _heatmapMode = MutableStateFlow(HeatmapMode.OUT)
+    private val _selectedDayIso = MutableStateFlow<String?>(null)
+    private val _selectedCurrency = MutableStateFlow<String?>(null)
+    private val _selectedMonthKey = MutableStateFlow<String?>(null)
+    private val _selectedTransaction = MutableStateFlow<Transaction?>(null)
     private var requestedManualServiceRunId: String? = null
 
     val activeHistoricalSms: Flow<HistoricalSmsProcessingActivity?> =
@@ -436,6 +451,40 @@ class HomeViewModel @Inject constructor(
         scope = viewModelScope
     )
 
+    private data class HeatmapViewInputs(
+        val accounts: List<Account>,
+        val primaryCurrency: String,
+        val primaryCurrencyConfirmed: Boolean,
+        val mode: HeatmapMode,
+        val selectedDayIso: String?,
+        val selectedCurrency: String?,
+        val selectedMonthKey: String?,
+        val selectedTransaction: Transaction?
+    )
+
+    private val heatmapViewInputs: Flow<HeatmapViewInputs> = combine(
+        accountRepository.getAll(),
+        _primaryCurrency,
+        _primaryCurrencyConfirmed,
+        _heatmapMode,
+        _selectedDayIso,
+        _selectedCurrency,
+        _selectedMonthKey,
+        _selectedTransaction
+    ) { parts ->
+        @Suppress("UNCHECKED_CAST")
+        HeatmapViewInputs(
+            accounts = parts[0] as List<Account>,
+            primaryCurrency = parts[1] as String,
+            primaryCurrencyConfirmed = parts[2] as Boolean,
+            mode = parts[3] as HeatmapMode,
+            selectedDayIso = parts[4] as String?,
+            selectedCurrency = parts[5] as String?,
+            selectedMonthKey = parts[6] as String?,
+            selectedTransaction = parts[7] as Transaction?
+        )
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
         transactionRepository.getAllByDateDesc(),
         _selectedPeriod,
@@ -447,7 +496,7 @@ class HomeViewModel @Inject constructor(
         automaticProcessingPreferences.enabled,
         appFlowCoordinator.state,
         syncManager.manualOperationReservation,
-        _primaryCurrencyConfirmed
+        heatmapViewInputs
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
         val txs = flows[0] as List<Transaction>
@@ -462,7 +511,8 @@ class HomeViewModel @Inject constructor(
         val appFlowState = flows[8] as SlmAppFlowState
         val manualOperationStartPending =
             (flows[9] as ManualOperationReservation?) != null
-        val primaryCurrencyConfirmed = flows[10] as Boolean
+        val hmInputs = flows[10] as HeatmapViewInputs
+        val primaryCurrencyConfirmed = hmInputs.primaryCurrencyConfirmed
 
         val periodDataMap = calculatePeriodData(txs)
         val device = deviceCapabilities.assessDevice()
@@ -545,6 +595,23 @@ class HomeViewModel @Inject constructor(
             state = syncState,
             startPending = manualOperationStartPending
         )
+        val heatmapState = CashFlowHeatmapMath.buildState(
+            transactions = txs,
+            primaryCurrency = hmInputs.primaryCurrency,
+            selectedCurrency = hmInputs.selectedCurrency,
+            mode = hmInputs.mode,
+            selectedDayIso = hmInputs.selectedDayIso
+        )
+        val monthlyStatement = hmInputs.selectedMonthKey?.let { monthKey ->
+            CashFlowHeatmapMath.computeMonthlyStatement(
+                monthKey = monthKey,
+                transactions = txs,
+                accounts = hmInputs.accounts,
+                primaryCurrency = hmInputs.primaryCurrency,
+                activeCurrency = heatmapState.activeCurrency
+            )
+        }
+
         HomeUiState(
             selectedPeriod = period,
             periodData = periodDataMap,
@@ -571,7 +638,11 @@ class HomeViewModel @Inject constructor(
             manualSmsOperationRunning = manualSmsOperationRunning,
             manualOperationStartPending = manualOperationStartPending,
             automaticProcessingEnabled = automaticProcessingEnabled,
-            primaryCurrencyConfirmed = primaryCurrencyConfirmed
+            primaryCurrency = hmInputs.primaryCurrency,
+            primaryCurrencyConfirmed = primaryCurrencyConfirmed,
+            heatmapState = heatmapState,
+            monthlyStatement = monthlyStatement,
+            selectedTransaction = hmInputs.selectedTransaction
         )
     }.stateIn(
         scope = viewModelScope,
@@ -600,6 +671,34 @@ class HomeViewModel @Inject constructor(
 
     fun selectPeriod(period: String) {
         _selectedPeriod.value = period
+    }
+
+    fun selectHeatmapMode(mode: HeatmapMode) {
+        _heatmapMode.value = mode
+    }
+
+    fun toggleSelectedDay(isoDate: String) {
+        _selectedDayIso.value = if (_selectedDayIso.value == isoDate) null else isoDate
+    }
+
+    fun clearSelectedDay() {
+        _selectedDayIso.value = null
+    }
+
+    fun selectCurrency(currencyCode: String) {
+        _selectedCurrency.value = currencyCode
+    }
+
+    fun openMonthStatement(monthKey: String) {
+        _selectedMonthKey.value = monthKey
+    }
+
+    fun closeMonthStatement() {
+        _selectedMonthKey.value = null
+    }
+
+    fun selectTransaction(transaction: Transaction?) {
+        _selectedTransaction.value = transaction
     }
 
     fun checkForUnsynced() {
@@ -780,8 +879,9 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refreshPermissionHealth() {
-        _primaryCurrencyConfirmed.value =
-            processingConfigurationRepository.confirmedPrimaryCurrency() != null
+        val confirmed = processingConfigurationRepository.confirmedPrimaryCurrency()
+        _primaryCurrency.value = confirmed ?: "INR"
+        _primaryCurrencyConfirmed.value = confirmed != null
         reconcilePreparedModelAvailability()
         reconcileSmsPermission(smsRepository.hasPermissions())
     }

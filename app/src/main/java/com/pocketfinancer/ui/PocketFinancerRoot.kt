@@ -125,6 +125,7 @@ private fun PocketFinancerMainShell(
     )
 
     var inspectedTarget by remember { mutableStateOf<SmsProcessingTarget?>(null) }
+    var pendingTimelineJumpDay by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(historicalRunState.runId) {
         val current = inspectedTarget
@@ -137,6 +138,16 @@ private fun PocketFinancerMainShell(
         val resolved = requested ?: activeLiveSummary?.target
         if (resolved != null) {
             inspectedTarget = resolved
+        }
+    }
+
+    val navigateToTransactionsTab: () -> Unit = {
+        navController.navigate(Screen.Transactions.route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
         }
     }
 
@@ -176,13 +187,7 @@ private fun PocketFinancerMainShell(
                             "reviews" -> navController.navigate(Screen.Reviews.route) {
                                 launchSingleTop = true
                             }
-                            "transactions" -> navController.navigate(Screen.Transactions.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
-                                }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+                            "transactions" -> navigateToTransactionsTab()
                             "settings" -> navController.navigate(Screen.Settings.route) {
                                 popUpTo(navController.graph.findStartDestination().id) {
                                     saveState = true
@@ -192,8 +197,13 @@ private fun PocketFinancerMainShell(
                             }
                         }
                     },
+                    openReviewCount = openReviewCount,
                     activeLiveSummary = activeLiveSummary,
-                    onInspectLiveEngine = openInspector
+                    onInspectLiveEngine = openInspector,
+                    onJumpToTimeline = { isoDate ->
+                        pendingTimelineJumpDay = isoDate
+                        navigateToTransactionsTab()
+                    }
                 )
             }
             composable(Screen.Transactions.route) {
@@ -216,7 +226,9 @@ private fun PocketFinancerMainShell(
                         navController.navigate(Screen.ReviewDetail.route(reviewCaseId))
                     },
                     activeLiveSummary = activeLiveSummary,
-                    onInspectLiveEngine = openInspector
+                    onInspectLiveEngine = openInspector,
+                    jumpToDateIso = pendingTimelineJumpDay,
+                    onConsumeJumpToDate = { pendingTimelineJumpDay = null }
                 )
             }
             composable(Screen.Settings.route) { SettingsScreen() }

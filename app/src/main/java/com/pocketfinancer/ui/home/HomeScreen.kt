@@ -1,42 +1,98 @@
 package com.pocketfinancer.ui.home
 
 import android.Manifest
-import android.os.Build
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MarkEmailUnread
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.pocketfinancer.inference.ModelDownloader
-import com.pocketfinancer.ui.model.ModelDownloadProgressPanel
-import kotlinx.coroutines.launch
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -45,27 +101,34 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.inference.ModelDownloader
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
-import com.pocketfinancer.pipeline.AutomaticSmsFilterResult
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingOwner
-import com.pocketfinancer.pipeline.AutomaticSmsProcessingStage
+import com.pocketfinancer.setup.SetupImportState
 import com.pocketfinancer.setup.SetupImportStatus
-import com.pocketfinancer.ui.theme.*
+import com.pocketfinancer.ui.home.CashFlowHeatmapMath.resolvedCurrency
+import com.pocketfinancer.ui.model.ModelDownloadProgressPanel
 import com.pocketfinancer.ui.onboarding.HistoricalSmsProcessingActivity
 import com.pocketfinancer.ui.smsprocessing.HomeLiveEngineStrip
 import com.pocketfinancer.ui.smsprocessing.LiveEngineActiveSummary
 import com.pocketfinancer.ui.smsprocessing.SmsPipelineCardUiModel
-import com.pocketfinancer.ui.smsprocessing.SmsPipelinePhase
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
 import com.pocketfinancer.ui.smsprocessing.activeSmsPipelineItem
 import com.pocketfinancer.ui.smsprocessing.historicalSmsPipelineGapUiModel
 import com.pocketfinancer.ui.smsprocessing.ownsManualProcessingTarget
 import com.pocketfinancer.ui.smsprocessing.toSmsPipelineCardUiModel
-import java.text.SimpleDateFormat
-import java.util.*
+import com.pocketfinancer.ui.theme.AppTypography
+import com.pocketfinancer.ui.theme.DirectionBRadii
+import com.pocketfinancer.ui.theme.PocketFinancerTheme
+import com.pocketfinancer.ui.theme.RamsCounterbalanceMark
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 internal sealed interface HomeSheetTarget {
     data object Queue : HomeSheetTarget
@@ -116,11 +179,6 @@ internal fun homePipelineCardModel(
     )
 }
 
-/**
- * Automatic processing may legitimately overlap a manual or historical flow.
- * Keep it as a second card instead of applying single-card priority that would
- * hide either live operation.
- */
 internal fun homePipelineCardModels(
     userInitiatedCard: SmsPipelineCardUiModel?,
     automaticActivity: AutomaticSmsProcessingActivity?
@@ -145,22 +203,9 @@ internal fun manualQueueItemTarget(
     SmsProcessingTarget.ManualResult(item.id)
 }
 
-private fun HomeViewModel.stopRenderedSmsTarget(
-    target: SmsProcessingTarget
-) {
-    when (target) {
-        is SmsProcessingTarget.Automatic -> Unit
-        is SmsProcessingTarget.Historical ->
-            stopHistoricalImport(target)
-        is SmsProcessingTarget.ManualRecent ->
-            stopManualSync(target)
-        is SmsProcessingTarget.ManualResult -> Unit
-    }
-}
-
 /**
  * Returns `true` only when a genuine blocking setup or attention condition
- * requires user action on Home (e.g., initial model download/setup, broken SMS
+ * requires user action on Home (initial model download/setup, broken SMS
  * permissions, paused/failed setup, retained review alerts, or recent errors).
  * When healthy and idle — or while active scanning is already surfaced by the
  * single compact [HomeLiveEngineStrip] — no stacked operational card appears.
@@ -195,29 +240,24 @@ internal fun shouldShowBlockingSetupCard(state: HomeUiState): Boolean {
 @Composable
 fun HomeScreen(
     onNavigateToTab: (String) -> Unit,
+    openReviewCount: Int = 0,
     activeLiveSummary: LiveEngineActiveSummary? = null,
     onInspectLiveEngine: (SmsProcessingTarget?) -> Unit = {},
+    onJumpToTimeline: (String?) -> Unit = { onNavigateToTab("transactions") },
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val selectedPeriod by viewModel.selectedPeriod.collectAsStateWithLifecycle()
-    val aggregateManualSyncState by
-        viewModel.manualSyncUiState.collectAsStateWithLifecycle()
-    val manualSyncPresentation by
-        viewModel.manualSyncPresentation.collectSensitiveManualState()
+    val aggregateManualSyncState by viewModel.manualSyncUiState.collectAsStateWithLifecycle()
+    val manualSyncPresentation by viewModel.manualSyncPresentation.collectSensitiveManualState()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val colors = PocketFinancerTheme.colors
 
-    val pData = state.periodData[selectedPeriod] ?: PeriodData()
-    val renderedManualSyncState =
-        manualSyncPresentation ?: aggregateManualSyncState
-    var showQueueSheet by remember { mutableStateOf(false) }
+    val renderedManualSyncState = manualSyncPresentation ?: aggregateManualSyncState
     var showModelDownloadConfirmation by remember { mutableStateOf(false) }
     var showHowThisWorks by remember { mutableStateOf(false) }
-    var pendingBackgroundAction by remember {
-        mutableStateOf<(() -> Unit)?>(null)
-    }
+    var pendingBackgroundAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -233,15 +273,13 @@ fun HomeScreen(
     val runSetupAction: (SetupCardAction) -> Unit = { action ->
         when (action.target()) {
             SetupCardActionTarget.OPEN_REVIEWS -> onNavigateToTab("reviews")
-            SetupCardActionTarget.SCAN_OLDER ->
-                viewModel.scanOlderMessages()
-            SetupCardActionTarget.RETRY_RECENT_SYNC ->
-                viewModel.checkForUnsynced()
-            SetupCardActionTarget.START_SETUP ->
-                viewModel.startSetupOrResume()
+            SetupCardActionTarget.SCAN_OLDER -> viewModel.scanOlderMessages()
+            SetupCardActionTarget.RETRY_RECENT_SYNC -> viewModel.checkForUnsynced()
+            SetupCardActionTarget.START_SETUP -> viewModel.startSetupOrResume()
             SetupCardActionTarget.RESTORE_PERMISSION -> Unit
         }
     }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
@@ -257,9 +295,7 @@ fun HomeScreen(
                 ) != PackageManager.PERMISSION_GRANTED
         if (needsRuntimePermission) {
             pendingBackgroundAction = action
-            notificationPermissionLauncher.launch(
-                Manifest.permission.POST_NOTIFICATIONS
-            )
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             action()
         }
@@ -295,547 +331,157 @@ fun HomeScreen(
             }
             SetupCardAction.PREPARE_MODEL -> {
                 if (state.setupImportState.modelDownloadConfirmed) {
-                    requestNotificationThenRun {
-                        runSetupAction(action)
-                    }
+                    requestNotificationThenRun { runSetupAction(action) }
                 } else {
                     showModelDownloadConfirmation = true
                 }
             }
             SetupCardAction.RETRY_RECENT_SYNC ->
-                requestNotificationThenRun {
-                    runSetupAction(action)
-                }
-            else -> requestNotificationThenRun {
-                runSetupAction(action)
-            }
+                requestNotificationThenRun { runSetupAction(action) }
+            else -> requestNotificationThenRun { runSetupAction(action) }
         }
     }
 
-    val dateEyebrow = when (selectedPeriod) {
-        "Day" -> {
-            val date = SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date())
-            "Today · $date"
-        }
-        "Week" -> {
-            val today = Calendar.getInstance()
-            val start = today.clone() as Calendar
-            val currentDay = start.get(Calendar.DAY_OF_WEEK)
-            val diff = if (currentDay == Calendar.SUNDAY) -6 else Calendar.MONDAY - currentDay
-            start.add(Calendar.DAY_OF_YEAR, diff)
-            val end = start.clone() as Calendar
-            end.add(Calendar.DAY_OF_YEAR, 6)
-            val fmt = SimpleDateFormat("MMM d", Locale.getDefault())
-            "This week · ${fmt.format(start.time)} – ${fmt.format(end.time)}"
-        }
-        else -> {
-            val date = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date())
-            "This month · $date"
+    val onSyncClick: () -> Unit = {
+        if (activeLiveSummary != null) {
+            onInspectLiveEngine(activeLiveSummary.target)
+        } else if (renderedManualSyncState.queue.any { it.status == "pending" }) {
+            requestNotificationThenRun { viewModel.startSync() }
+        } else {
+            requestNotificationThenRun {
+                viewModel.resetSyncState()
+                viewModel.checkForUnsynced()
+            }
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(M3_Surface)
+            .background(colors.canvas)
+            .testTag("home-screen-canvas")
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize()
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ── Header ──
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 64.dp)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(M3_Primary.copy(alpha = 0.3f), M3_Primary)
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "₹",
-                            color = M3_OnPrimary,
-                            style = AppTypography.sectionHeadingBold
-                        )
-                    }
-                    Text(
-                        text = "pocketFinancer",
-                        color = M3_OnSurface,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                }
+            // ── Direction B Header Bar ──
+            item(key = "home-header") {
+                HomeHeaderBar(
+                    primaryCurrency = state.primaryCurrency,
+                    isSyncActive = activeLiveSummary != null,
+                    onSyncClick = onSyncClick
+                )
+            }
 
-                IconButton(
-                    onClick = { onNavigateToTab("settings") },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = M3_OnSurfaceVariant
+            // ── Blocking / Attention Conditions (ONLY when genuinely required) ──
+            if (!state.primaryCurrencyConfirmed) {
+                item(key = "home-unconfirmed-currency-banner") {
+                    UnconfirmedPrimaryCurrencyBanner(
+                        onOpenSettings = { onNavigateToTab("settings") }
                     )
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+            if (shouldShowBlockingSetupCard(state)) {
+                item(key = "home-blocking-setup-card") {
+                    SetupImportCard(
+                        state = state.setupImportState,
+                        downloadState = state.modelDownloadState,
+                        isCancelling = state.historicalImportCancelling,
+                        isFinishing = state.historicalImportFinishing,
+                        isPreparingModel = state.historicalImportPreparingModel,
+                        modelUpgradeRunning = state.upgradeRecommendation.isRunning,
+                        automaticProcessingEnabled = state.automaticProcessingEnabled,
+                        setupActionsEnabled =
+                            !state.manualSmsOperationRunning &&
+                                !state.manualOperationStartPending,
+                        onAction = onSetupAction,
+                        onHowThisWorks = { showHowThisWorks = true }
+                    )
+                }
+            }
+
+            // ── Single Quiet Active Engine Strip (ONLY when active) ──
+            activeLiveSummary?.let { summary ->
+                item(key = "home-live-engine-strip") {
+                    HomeLiveEngineStrip(
+                        summary = summary,
+                        onInspect = onInspectLiveEngine
+                    )
+                }
+            }
+
+            // ── Model Upgrade Banner (ONLY when upgrade available & not dismissed) ──
+            val upgradeRec = state.upgradeRecommendation
+            if (
+                state.setupImportState.modelPrepared &&
+                upgradeRec.isUpgradeAvailable &&
+                !upgradeRec.isDismissed &&
+                !state.historicalImportRunning &&
+                (!state.manualSmsOperationRunning || upgradeRec.isRunning)
             ) {
-                if (!state.primaryCurrencyConfirmed) {
-                    item(key = "home-unconfirmed-currency-banner") {
-                        UnconfirmedPrimaryCurrencyBanner(
-                            onOpenSettings = { onNavigateToTab("settings") },
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                    }
-                }
-
-                if (shouldShowBlockingSetupCard(state)) {
-                    item(key = "home-blocking-setup-card") {
-                        SetupImportCard(
-                            state = state.setupImportState,
-                            downloadState = state.modelDownloadState,
-                            isCancelling = state.historicalImportCancelling,
-                            isFinishing = state.historicalImportFinishing,
-                            isPreparingModel =
-                                state.historicalImportPreparingModel,
-                            modelUpgradeRunning =
-                                state.upgradeRecommendation.isRunning,
-                            automaticProcessingEnabled =
-                                state.automaticProcessingEnabled,
-                            setupActionsEnabled =
-                                !state.manualSmsOperationRunning &&
-                                    !state.manualOperationStartPending,
-                            onAction = onSetupAction,
-                            onHowThisWorks = { showHowThisWorks = true }
-                        )
-                    }
-                }
-
-                activeLiveSummary?.let { summary ->
-                    item(key = "home-live-engine-strip") {
-                        HomeLiveEngineStrip(
-                            summary = summary,
-                            onInspect = onInspectLiveEngine,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                    }
-                }
-
-                // ── Hero Card ──
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainerLow),
-                        border = BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.25f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .background(
-                                            if (pData.amount > 0.0) {
-                                                M3_Error
-                                            } else {
-                                                M3_OnSurfaceVariant.copy(alpha = 0.55f)
-                                            },
-                                            CircleShape
-                                        )
+                item(key = "home-model-upgrade-banner") {
+                    ModelUpgradeBanner(
+                        recommendation = upgradeRec,
+                        onUpgrade = {
+                            requestNotificationThenRun { viewModel.startModelUpgrade() }
+                        },
+                        onCancel = { viewModel.cancelModelUpgrade() },
+                        onDismiss = {
+                            viewModel.dismissUpgradeBanner()
+                            coroutineScope.launch {
+                                val result = snackbarHostState.showSnackbar(
+                                    message = "You can upgrade later from Settings > On-device AI.",
+                                    actionLabel = "Open settings",
+                                    duration = SnackbarDuration.Long
                                 )
-                                Text(
-                                    text = "$dateEyebrow • Spends",
-                                    color = M3_OnSurfaceVariant,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "₹",
-                                    color = M3_OnSurfaceVariant.copy(alpha = 0.6f),
-                                    style = AppTypography.amountMedium.copy(
-                                        fontWeight = FontWeight.Light
-                                    )
-                                )
-                                Text(
-                                    text = String.format("%,.2f", pData.amount),
-                                    color = M3_OnSurface,
-                                    style = AppTypography.amountHero
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${pData.txnCount} transactions",
-                                    color = M3_OnSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
-                                )
-                                val isLess = pData.deltaDir == "less"
-                                val isSame = pData.deltaDir == "same"
-                                val containerColor = when {
-                                    isSame -> M3_SurfaceContainerHigh
-                                    isLess -> M3_PosContainer
-                                    else -> M3_ErrorContainer
-                                }
-                                val textColor = when {
-                                    isSame -> M3_OnSurfaceVariant
-                                    isLess -> M3_OnPosContainer
-                                    else -> M3_OnErrorContainer
-                                }
-                                val icon = if (isLess) {
-                                    Icons.Rounded.ArrowDownward
-                                } else {
-                                    Icons.Rounded.ArrowUpward
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .background(containerColor, RoundedCornerShape(100))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (!isSame) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = null,
-                                            tint = textColor,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = pData.deltaLabel,
-                                        color = textColor,
-                                        style = AppTypography.bodySmallBold
-                                    )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    onNavigateToTab("settings")
                                 }
                             }
                         }
-                    }
+                    )
                 }
+            }
 
-                // ── Model Upgrade Banner ──
-                val upgradeRec = state.upgradeRecommendation
-                if (
-                    state.setupImportState.modelPrepared &&
-                    upgradeRec.isUpgradeAvailable &&
-                    !upgradeRec.isDismissed &&
-                    !state.historicalImportRunning &&
-                    (
-                        !state.manualSmsOperationRunning ||
-                            upgradeRec.isRunning
-                        )
-                ) {
-                    item {
-                        ModelUpgradeBanner(
-                            recommendation = upgradeRec,
-                            onUpgrade = {
-                                requestNotificationThenRun {
-                                    viewModel.startModelUpgrade()
-                                }
-                            },
-                            onCancel = { viewModel.cancelModelUpgrade() },
-                            onDismiss = {
-                                viewModel.dismissUpgradeBanner()
-                                coroutineScope.launch {
-                                    val result = snackbarHostState.showSnackbar(
-                                        message = "You can upgrade later from Settings > On-device AI.",
-                                        actionLabel = "Open settings",
-                                        duration = SnackbarDuration.Long
-                                    )
-                                    if (result == SnackbarResult.ActionPerformed) {
-                                        onNavigateToTab("settings")
-                                    }
-                                }
-                            }
-                        )
-                    }
+            // ── Hero + Cash-Flow Heatmap Instrument Card ──
+            item(key = "home-cash-flow-heatmap") {
+                CashFlowHeatmapCard(
+                    state = state.heatmapState,
+                    onSelectMode = viewModel::selectHeatmapMode,
+                    onSelectCurrency = viewModel::selectCurrency,
+                    onDayClick = viewModel::toggleSelectedDay,
+                    onResetDay = viewModel::clearSelectedDay,
+                    onMonthClick = viewModel::openMonthStatement
+                )
+            }
+
+            // ── Compact Needs Review Strip (ONLY when openReviewCount > 0) ──
+            if (openReviewCount > 0) {
+                item(key = "home-needs-review-strip") {
+                    HomeNeedsReviewStrip(
+                        openReviewCount = openReviewCount,
+                        onClick = { onNavigateToTab("reviews") }
+                    )
                 }
+            }
 
-                // ── Sync Banner ──
-                if (
-                    activeLiveSummary == null &&
-                    renderedManualSyncState.status in setOf(
-                        HomeSyncState.Status.IDLE,
-                        HomeSyncState.Status.DONE
-                    ) &&
-                    !state.manualSmsOperationRunning &&
-                    !state.manualOperationStartPending &&
-                    state.setupImportState.modelPrepared &&
-                    manualRecentSyncAvailable(
-                        state.setupImportState.status
-                    ) &&
-                    !state.historicalImportRunning &&
-                    !state.upgradeRecommendation.isRunning
-                ) {
-                    item {
-                        RecentSmsScanLauncher(
-                            syncState = renderedManualSyncState,
-                            onStartSync = {
-                                requestNotificationThenRun {
-                                    viewModel.startSync()
-                                }
-                            },
-                            onOpenQueue = {
-                                showQueueSheet = true
-                            },
-                            onCheckForUnsynced = {
-                                requestNotificationThenRun {
-                                    viewModel.resetSyncState()
-                                    viewModel.checkForUnsynced()
-                                }
-                            }
-                        )
-                    }
-                }
-
-                // ── Period Switcher ──
-                item {
-                    val periods = listOf("Day", "Week", "Month")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(M3_SurfaceContainerLow)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        periods.forEach { period ->
-                            val isSelected = selectedPeriod == period
-                            val periodInfo = state.periodData[period] ?: PeriodData()
-                            val btnBg = if (isSelected) M3_SecondaryContainer else Color.Transparent
-                            val btnText = if (isSelected) M3_OnSecondaryContainer else M3_OnSurfaceVariant
-                            val valText = if (isSelected) M3_OnSecondaryContainer.copy(alpha = 0.8f) else M3_OnSurfaceVariant.copy(alpha = 0.6f)
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(btnBg)
-                                    .clickable { viewModel.selectPeriod(period) }
-                                    .padding(vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = period,
-                                    color = btnText,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "₹${String.format("%,.0f", periodInfo.amount)}",
-                                    color = valText,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
+            // ── Coupled Activity Feed + Contextual Timeline Jump ──
+            item(key = "home-activity-feed") {
+                HomeActivitySection(
+                    heatmapState = state.heatmapState,
+                    onJumpToTimeline = {
+                        if (state.heatmapState.timelineJump.enabled) {
+                            onJumpToTimeline(state.heatmapState.timelineJump.targetIsoDate)
                         }
-                    }
-                }
-
-                // ── Recent synced transactions card ──
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainerLow),
-                        border = BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.3f))
-                    ) {
-                        Column {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Recent synced transactions",
-                                    color = M3_OnSurface,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(100))
-                                        .clickable { onNavigateToTab("transactions") }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "All",
-                                        color = M3_Primary,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.ChevronRight,
-                                        contentDescription = null,
-                                        tint = M3_Primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            HorizontalDivider(color = M3_OutlineVariant.copy(alpha = 0.2f))
-
-                            if (pData.recent.isEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 32.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = selectedPeriodEmptyMessage(
-                                            selectedPeriod = selectedPeriod,
-                                            totalTransactionCount =
-                                                state.totalTransactionCount,
-                                            setupStatus =
-                                                state.setupImportState.status,
-                                            setupFinishing =
-                                                state.historicalImportFinishing,
-                                            automaticProcessingEnabled =
-                                                state.automaticProcessingEnabled
-                                        ),
-                                        color = M3_OnSurfaceVariant,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            } else {
-                                pData.recent.forEachIndexed { idx, tx ->
-                                    val gradient = getAvatarGradient(tx.merchant)
-                                    val textColor = getAvatarTextColor(tx.merchant)
-                                    val icon = getMerchantIcon(tx.merchant)
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onNavigateToTab("transactions") }
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .background(gradient, RoundedCornerShape(12.dp)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (icon != null) {
-                                                    Icon(
-                                                        imageVector = icon,
-                                                        contentDescription = null,
-                                                        tint = textColor,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = getInitials(tx.merchant),
-                                                        color = textColor,
-                                                        style = MaterialTheme.typography.titleMedium
-                                                    )
-                                                }
-                                            }
-                                            Column {
-                                                Text(
-                                                    text = tx.merchant,
-                                                    color = M3_OnSurface,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.CreditCard,
-                                                        contentDescription = null,
-                                                        tint = M3_OnSurfaceVariant.copy(alpha = 0.6f),
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
-                                                    Text(
-                                                        text = getAccountShortLabel(tx.accountLabel),
-                                                        color = M3_OnSurfaceVariant,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Column(
-                                            horizontalAlignment = Alignment.End,
-                                            modifier = Modifier.padding(start = 8.dp)
-                                        ) {
-                                            Text(
-                                                text = (if (tx.type == TransactionType.CREDIT) "+" else "−") + "₹${String.format("%,.2f", tx.amount)}",
-                                                color = if (tx.type == TransactionType.CREDIT) M3_Pos else M3_OnSurface,
-                                                style = AppTypography.amountCompact
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = formatTime(tx.date),
-                                                color = M3_OnSurfaceVariant,
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    }
-                                    if (idx < pData.recent.size - 1) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            color = M3_OutlineVariant.copy(alpha = 0.2f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                    },
+                    onTransactionClick = viewModel::selectTransaction
+                )
             }
         }
 
-        // ── Drawer Overlay ──
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -843,35 +489,30 @@ fun HomeScreen(
                 .padding(16.dp)
         )
 
-        if (showQueueSheet) {
-            ModalBottomSheet(
-                onDismissRequest = { showQueueSheet = false },
-                sheetState = rememberModalBottomSheetState(
-                    skipPartiallyExpanded = true
-                ),
-                containerColor = PocketFinancerTheme.colors.canvas,
-                contentColor = PocketFinancerTheme.colors.inkPrimary
-            ) {
-                SmsQueueContent(
-                    syncState = renderedManualSyncState,
-                    onClose = { showQueueSheet = false },
-                    onItemClick = { item ->
-                        showQueueSheet = false
-                        onInspectLiveEngine(
-                            manualQueueItemTarget(
-                                state = renderedManualSyncState,
-                                item = item
-                            )
-                        )
-                    }
-                )
-            }
+        // ── Monthly Statement Sheet ──
+        state.monthlyStatement?.let { statement ->
+            MonthlyStatementSheet(
+                statement = statement,
+                onDismiss = viewModel::closeMonthStatement
+            )
+        }
+
+        // ── Transaction Detail Sheet ──
+        state.selectedTransaction?.let { tx ->
+            HomeTransactionDetailSheet(
+                transaction = tx,
+                primaryCurrency = state.primaryCurrency,
+                onDismiss = { viewModel.selectTransaction(null) }
+            )
         }
     }
 
     if (showModelDownloadConfirmation) {
         AlertDialog(
             onDismissRequest = { showModelDownloadConfirmation = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkMuted,
             title = { Text("Prepare the on-device AI model?") },
             text = {
                 Text(
@@ -885,14 +526,14 @@ fun HomeScreen(
                     onClick = {
                         viewModel.confirmModelDownload()
                         showModelDownloadConfirmation = false
-                        requestNotificationThenRun(
-                            {
-                                runSetupAction(
-                                    SetupCardAction.PREPARE_MODEL
-                                )
-                            }
-                        )
-                    }
+                        requestNotificationThenRun {
+                            runSetupAction(SetupCardAction.PREPARE_MODEL)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.inkPrimary,
+                        contentColor = colors.canvas
+                    )
                 ) {
                     Text("Download and continue")
                 }
@@ -901,7 +542,7 @@ fun HomeScreen(
                 TextButton(
                     onClick = { showModelDownloadConfirmation = false }
                 ) {
-                    Text("Not now")
+                    Text("Not now", color = colors.inkMuted)
                 }
             }
         )
@@ -910,6 +551,9 @@ fun HomeScreen(
     if (showHowThisWorks) {
         AlertDialog(
             onDismissRequest = { showHowThisWorks = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkMuted,
             title = { Text("How this works") },
             text = {
                 Text(
@@ -925,9 +569,537 @@ fun HomeScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showHowThisWorks = false }) {
-                    Text("Got it")
+                    Text("Got it", color = colors.vermilion)
                 }
             }
+        )
+    }
+}
+
+@Composable
+fun HomeHeaderBar(
+    primaryCurrency: String,
+    isSyncActive: Boolean,
+    onSyncClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PocketFinancerTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .testTag("home-header-bar"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            RamsCounterbalanceMark(
+                size = 24.dp,
+                contentDescription = "Pocket Financer"
+            )
+            Column {
+                Text(
+                    text = "Pocket Financer",
+                    color = colors.inkPrimary,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 18.sp
+                    ),
+                    maxLines = 1
+                )
+                Text(
+                    text = "ON-DEVICE · ${primaryCurrency.uppercase(Locale.ROOT)}",
+                    color = colors.inkMuted,
+                    style = AppTypography.eyebrow,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(DirectionBRadii.chip))
+                .clickable(role = Role.Button, onClick = onSyncClick)
+                .testTag("home-sync-button"),
+            color = colors.surface,
+            shape = RoundedCornerShape(DirectionBRadii.chip),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Sync,
+                    contentDescription = if (isSyncActive) "Inspect live sync" else "Scan recent SMS",
+                    tint = if (isSyncActive) colors.vermilion else colors.inkPrimary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Sync",
+                    color = colors.inkPrimary,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeNeedsReviewStrip(
+    openReviewCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PocketFinancerTheme.colors
+    val title = if (openReviewCount == 1) {
+        "1 alert needs review"
+    } else {
+        "$openReviewCount alerts need review"
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(DirectionBRadii.row))
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag("home-needs-review-strip"),
+        color = colors.surface,
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(colors.vermilion, CircleShape)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Tap words in source SMS to ground fields",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = MaterialTheme.typography.bodySmall.fontFamily
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Review",
+                    color = colors.vermilion,
+                    style = AppTypography.eyebrowBold,
+                    maxLines = 1
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.vermilion,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeActivitySection(
+    heatmapState: CashFlowHeatmapState,
+    onJumpToTimeline: () -> Unit,
+    onTransactionClick: (Transaction) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = PocketFinancerTheme.colors
+    val today = remember(heatmapState.todayIso) {
+        runCatching { LocalDate.parse(heatmapState.todayIso) }.getOrElse { LocalDate.now() }
+    }
+    val jump = heatmapState.timelineJump
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("home-activity-section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = heatmapState.activityTitle,
+                color = colors.inkMuted,
+                style = AppTypography.eyebrow,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("home-activity-title")
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .alpha(if (jump.enabled) 1f else 0.35f)
+                    .clip(RoundedCornerShape(DirectionBRadii.chip))
+                    .clickable(
+                        enabled = jump.enabled,
+                        role = Role.Button,
+                        onClick = onJumpToTimeline
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .testTag("home-timeline-jump-button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = jump.label,
+                    color = if (jump.enabled) colors.vermilion else colors.inkMuted,
+                    style = AppTypography.eyebrowBold,
+                    maxLines = 1
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = if (jump.enabled) colors.vermilion else colors.inkMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = colors.surface,
+            shape = RoundedCornerShape(DirectionBRadii.card),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            if (heatmapState.activityEntries.isEmpty()) {
+                val emptyCopy = if (heatmapState.selectedDayIso != null) {
+                    "No verified entries on this day"
+                } else {
+                    "No verified transactions yet"
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp, horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = emptyCopy,
+                        color = colors.inkMuted,
+                        style = AppTypography.monoBody,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("home-activity-empty")
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    heatmapState.activityEntries.forEachIndexed { idx, tx ->
+                        val txCurrency = tx.resolvedCurrency(heatmapState.primaryCurrency)
+                        val signedAmount = if (tx.type == TransactionType.CREDIT) {
+                            tx.amount
+                        } else {
+                            -tx.amount
+                        }
+                        val amountText = CashFlowFormatters.formatAmount(
+                            amount = signedAmount,
+                            currencyCode = txCurrency,
+                            signed = true
+                        )
+                        val accountDisplay = tx.accountLabel?.takeIf(String::isNotBlank)
+                            ?.let(::getAccountShortLabel)
+                            ?: "Unassigned"
+                        val timeText = CashFlowHeatmapMath.formatActivityTimestamp(
+                            epochMillis = tx.date,
+                            today = today
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(
+                                    role = Role.Button,
+                                    onClick = { onTransactionClick(tx) }
+                                )
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("home-activity-row-${tx.id}"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = tx.merchant,
+                                    color = colors.inkPrimary,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$accountDisplay · $timeText",
+                                    color = colors.inkMuted,
+                                    style = AppTypography.timestamp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = amountText,
+                                color = if (tx.type == TransactionType.CREDIT) {
+                                    colors.green
+                                } else {
+                                    colors.inkPrimary
+                                },
+                                style = AppTypography.amountCompact.copy(fontSize = 13.sp),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        if (idx < heatmapState.activityEntries.lastIndex) {
+                            HorizontalDivider(
+                                thickness = DirectionBRadii.hairline,
+                                color = colors.rule
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeTransactionDetailSheet(
+    transaction: Transaction,
+    primaryCurrency: String,
+    onDismiss: () -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    val currencyCode = transaction.resolvedCurrency(primaryCurrency)
+    val isCredit = transaction.type == TransactionType.CREDIT
+    val signedAmount = CashFlowFormatters.formatAmount(
+        amount = if (isCredit) transaction.amount else -transaction.amount,
+        currencyCode = currencyCode,
+        signed = true
+    )
+    val timestampText = remember(transaction.date) {
+        Instant.ofEpochMilli(transaction.date)
+            .atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("EEE, dd MMM yyyy · HH:mm", Locale.US))
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.canvas,
+        contentColor = colors.inkPrimary,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 10.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .background(colors.ruleStrong, CircleShape)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "VERIFIED LEDGER RECEIPT",
+                    color = colors.inkMuted,
+                    style = AppTypography.eyebrowBold
+                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(DirectionBRadii.chip))
+                        .background(colors.surface)
+                        .border(
+                            BorderStroke(DirectionBRadii.hairline, colors.rule),
+                            RoundedCornerShape(DirectionBRadii.chip)
+                        )
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .semantics { contentDescription = "Close receipt" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = colors.inkPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.surface,
+                shape = RoundedCornerShape(DirectionBRadii.card),
+                border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (isCredit) "CREDIT · INFLOW" else "DEBIT · OUTFLOW",
+                        color = if (isCredit) colors.green else colors.vermilion,
+                        style = AppTypography.eyebrowBold
+                    )
+                    Text(
+                        text = signedAmount,
+                        color = if (isCredit) colors.green else colors.inkPrimary,
+                        style = AppTypography.amountHero
+                    )
+                    Text(
+                        text = transaction.merchant,
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.surface,
+                shape = RoundedCornerShape(DirectionBRadii.row),
+                border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ReceiptMetaRow(
+                        label = "Account",
+                        value = transaction.accountLabel?.takeIf(String::isNotBlank) ?: "Unassigned"
+                    )
+                    HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+                    ReceiptMetaRow(label = "Timestamp", value = timestampText)
+                }
+            }
+
+            if (transaction.rawMessage.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.surface,
+                    shape = RoundedCornerShape(DirectionBRadii.row),
+                    border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "SOURCE SMS · LOCAL EVIDENCE",
+                            color = colors.inkMuted,
+                            style = AppTypography.eyebrow
+                        )
+                        if (transaction.sender.isNotBlank()) {
+                            Text(
+                                text = "from ${transaction.sender}",
+                                color = colors.inkMuted,
+                                style = AppTypography.timestamp
+                            )
+                        }
+                        Text(
+                            text = transaction.rawMessage,
+                            color = colors.inkPrimary,
+                            style = AppTypography.monoBody
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReceiptMetaRow(label: String, value: String) {
+    val colors = PocketFinancerTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = colors.inkMuted,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(
+            text = value,
+            color = colors.inkPrimary,
+            style = AppTypography.monoBody,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1073,7 +1245,7 @@ internal suspend fun <T : Any> collectSensitiveStateWhileStarted(
 
 @Composable
 private fun SetupImportCard(
-    state: com.pocketfinancer.setup.SetupImportState,
+    state: SetupImportState,
     isCancelling: Boolean,
     isFinishing: Boolean,
     isPreparingModel: Boolean,
@@ -1084,6 +1256,7 @@ private fun SetupImportCard(
     onAction: (SetupCardAction) -> Unit,
     onHowThisWorks: () -> Unit
 ) {
+    val colors = PocketFinancerTheme.colors
     val model = setupImportCardModel(
         state = state,
         automaticProcessingEnabled = automaticProcessingEnabled,
@@ -1092,29 +1265,34 @@ private fun SetupImportCard(
         isPreparingModel = isPreparingModel,
         modelUpgradeRunning = modelUpgradeRunning
     )
-    Card(
+    val isAlertTone = state.status in setOf(
+        SetupImportStatus.PERMISSION_NEEDED,
+        SetupImportStatus.FAILED
+    )
+    val containerColor = if (isAlertTone) {
+        colors.vermilionSoft.compositeOver(colors.surface)
+    } else {
+        colors.surface
+    }
+    val borderColor = if (isAlertTone) {
+        colors.vermilion.copy(alpha = 0.35f)
+    } else {
+        colors.rule
+    }
+    val iconTint = if (isAlertTone) colors.vermilion else colors.inkPrimary
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
             .semantics {
                 liveRegion = LiveRegionMode.Polite
                 stateDescription = "${model.title}. ${model.body}"
             },
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = when (state.status) {
-                SetupImportStatus.PERMISSION_NEEDED,
-                SetupImportStatus.FAILED -> M3_ErrorContainer.copy(alpha = 0.42f)
-                SetupImportStatus.READY,
-                SetupImportStatus.READY_NO_HISTORY ->
-                    M3_PosContainer.copy(alpha = 0.42f)
-                else -> M3_SurfaceContainerLow
-            }
-        ),
-        border = BorderStroke(
-            1.dp,
-            M3_OutlineVariant.copy(alpha = 0.35f)
-        )
+        shape = RoundedCornerShape(DirectionBRadii.card),
+        color = containerColor,
+        border = BorderStroke(DirectionBRadii.hairline, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1127,48 +1305,40 @@ private fun SetupImportCard(
             ) {
                 Text(
                     text = model.eyebrow,
-                    color = M3_OnSurfaceVariant,
-                    style = AppTypography.eyebrow
+                    color = if (isAlertTone) colors.vermilion else colors.inkMuted,
+                    style = AppTypography.eyebrowBold
                 )
                 Icon(
                     imageVector = when (state.status) {
-                        SetupImportStatus.PERMISSION_NEEDED ->
-                            Icons.Rounded.Lock
-                        SetupImportStatus.DOWNLOADING ->
-                            Icons.Rounded.Download
-                        SetupImportStatus.SCANNING ->
-                            Icons.Rounded.Search
-                        SetupImportStatus.PROCESSING ->
-                            Icons.Rounded.Memory
+                        SetupImportStatus.PERMISSION_NEEDED -> Icons.Rounded.Lock
+                        SetupImportStatus.DOWNLOADING -> Icons.Rounded.Download
+                        SetupImportStatus.SCANNING -> Icons.Rounded.Search
+                        SetupImportStatus.PROCESSING -> Icons.Rounded.Memory
                         SetupImportStatus.READY,
-                        SetupImportStatus.READY_NO_HISTORY ->
-                            Icons.Rounded.Verified
-                        SetupImportStatus.FAILED ->
-                            Icons.Rounded.ErrorOutline
+                        SetupImportStatus.READY_NO_HISTORY -> Icons.Rounded.Verified
+                        SetupImportStatus.FAILED -> Icons.Rounded.ErrorOutline
                         else -> Icons.Rounded.Shield
                     },
                     contentDescription = null,
-                    tint = M3_Primary,
-                    modifier = Modifier.size(20.dp)
+                    tint = iconTint,
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Text(
                 text = model.title,
-                color = M3_OnSurface,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                color = colors.inkPrimary,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
             )
             Text(
                 text = model.body,
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall
             )
             model.evidence?.let { evidence ->
                 Text(
                     text = evidence,
-                    color = M3_OnSurface,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium
+                    color = colors.inkPrimary,
+                    style = AppTypography.monoBody
                 )
             }
             if (model.showProgress) {
@@ -1181,8 +1351,8 @@ private fun SetupImportCard(
                 } else {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth(),
-                        color = M3_Primary,
-                        trackColor = M3_SurfaceContainerHigh
+                        color = colors.vermilion,
+                        trackColor = colors.surfaceRecessed
                     )
                 }
             }
@@ -1196,26 +1366,30 @@ private fun SetupImportCard(
                         onClick = { onAction(action) },
                         enabled = setupActionsEnabled,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(DirectionBRadii.row),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.inkPrimary,
+                            contentColor = colors.canvas
+                        )
                     ) {
                         Text(model.primaryLabel.orEmpty())
                     }
                 }
                 TextButton(
                     onClick = onHowThisWorks,
-                    modifier = if (model.primaryAction == null) {
-                        Modifier.fillMaxWidth()
-                    } else {
-                        Modifier
-                    }
+                    modifier = if (model.primaryAction == null) Modifier.fillMaxWidth() else Modifier
                 ) {
-                    Text("How this works")
+                    Text("How this works", color = colors.inkMuted)
                 }
             }
         }
     }
 }
 
+/**
+ * Retained in Direction B styling for manual queue launcher compatibility and
+ * existing Compose UI tests.
+ */
 @Composable
 fun RecentSmsScanLauncher(
     syncState: HomeSyncState,
@@ -1230,24 +1404,19 @@ fun RecentSmsScanLauncher(
         )
     ) return
 
+    val colors = PocketFinancerTheme.colors
     val pendingCount = syncState.queue.count { it.status == "pending" }
     val hasQueue = syncState.queue.isNotEmpty()
-    Card(
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (pendingCount > 0) {
-                M3_PrimaryContainer
-            } else {
-                M3_SurfaceContainerLow
-            }
-        ),
-        border = BorderStroke(
-            1.dp,
-            M3_OutlineVariant.copy(alpha = 0.25f)
-        )
+        shape = RoundedCornerShape(DirectionBRadii.card),
+        color = colors.surface,
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -1260,7 +1429,7 @@ fun RecentSmsScanLauncher(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .background(M3_SurfaceContainerHigh, CircleShape),
+                        .background(colors.surfaceRecessed, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1270,28 +1439,24 @@ fun RecentSmsScanLauncher(
                             Icons.Default.Refresh
                         },
                         contentDescription = null,
-                        tint = M3_Primary,
+                        tint = colors.inkPrimary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "MANUAL SMS SCAN",
-                        color = M3_OnSurfaceVariant,
+                        color = colors.inkMuted,
                         style = AppTypography.eyebrow
                     )
                     Text(
                         text = if (pendingCount > 0) {
                             "$pendingCount eligible " +
-                                if (pendingCount == 1) {
-                                    "message is ready"
-                                } else {
-                                    "messages are ready"
-                                }
+                                if (pendingCount == 1) "message is ready" else "messages are ready"
                         } else {
                             "Check for recent eligible alerts"
                         },
-                        color = M3_OnSurface,
+                        color = colors.inkPrimary,
                         style = AppTypography.bodyMediumBold
                     )
                     Text(
@@ -1300,7 +1465,7 @@ fun RecentSmsScanLauncher(
                         } else {
                             "Look for recent messages that have not been processed yet."
                         },
-                        color = M3_OnSurfaceVariant,
+                        color = colors.inkMuted,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -1311,7 +1476,10 @@ fun RecentSmsScanLauncher(
                     onClick = onOpenQueue,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(DirectionBRadii.row),
+                    border = BorderStroke(DirectionBRadii.hairline, colors.ruleStrong),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary)
                 ) {
                     Text("Review queue")
                 }
@@ -1321,7 +1489,12 @@ fun RecentSmsScanLauncher(
                     onClick = onStartSync,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(DirectionBRadii.row),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.inkPrimary,
+                        contentColor = colors.canvas
+                    )
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
@@ -1336,7 +1509,12 @@ fun RecentSmsScanLauncher(
                     onClick = onCheckForUnsynced,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(DirectionBRadii.row),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.inkPrimary,
+                        contentColor = colors.canvas
+                    )
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -1351,236 +1529,17 @@ fun RecentSmsScanLauncher(
     }
 }
 
-@Composable
-private fun SmsQueueContent(
-    syncState: HomeSyncState,
-    onClose: () -> Unit,
-    onItemClick: (SyncSmsItem) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "SMS PROCESSING QUEUE",
-                    color = M3_OnSurface,
-                    style = AppTypography.eyebrowBold
-                )
-                Text(
-                    text = "Candidate evidence stays on this device",
-                    color = M3_OnSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            TextButton(
-                onClick = onClose,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("Close")
-            }
-        }
-
-        HorizontalDivider(color = M3_OutlineVariant.copy(alpha = 0.2f))
-
-        if (syncState.queue.isEmpty()) {
-            Text(
-                text = "No queued messages are available.",
-                color = M3_OnSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(vertical = 24.dp)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(
-                    items = syncState.queue,
-                    key = { _, item -> item.id }
-                ) { index, item ->
-                    val isCurrent = index == syncState.currentIndex &&
-                        syncState.status in setOf(
-                            HomeSyncState.Status.SYNCING,
-                            HomeSyncState.Status.CANCELLING
-                        )
-                    val statusLabel = when {
-                        isCurrent -> "ACTIVE"
-                        item.status == "synced" -> "SAVED"
-                        item.status == "already_saved" -> "IN LEDGER"
-                        item.status == "filtered_out" -> "SKIPPED"
-                        item.status == "error" -> "NEEDS ATTENTION"
-                        else -> "PENDING"
-                    }
-                    val statusColor = when {
-                        isCurrent -> M3_Primary
-                        item.status == "synced" ||
-                            item.status == "already_saved" -> M3_Pos
-                        item.status == "error" -> M3_Error
-                        else -> M3_OnSurfaceVariant
-                    }
-
-                    Card(
-                        onClick = { onItemClick(item) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = M3_SurfaceContainerLow
-                        ),
-                        border = BorderStroke(
-                            1.dp,
-                            statusColor.copy(alpha = 0.22f)
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement =
-                                    Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = item.sender.ifBlank {
-                                        "Message ${index + 1}"
-                                    },
-                                    color = M3_OnSurface,
-                                    style = AppTypography.bodySmallBold,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = statusLabel,
-                                    color = statusColor,
-                                    style = AppTypography.eyebrow
-                                )
-                            }
-                            Text(
-                                text = item.body.ifBlank {
-                                    "Source evidence was cleared after processing."
-                                },
-                                color = M3_OnSurfaceVariant,
-                                style = AppTypography.monoBody,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = formatTime(item.date),
-                                color = M3_OnSurfaceVariant.copy(alpha = 0.75f),
-                                style = AppTypography.timestamp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ── Shared Color Helpers ──
-
-private fun getInitials(name: String): String {
-    if (name.isEmpty()) return "?"
-    if (name.contains("@")) return name[0].uppercase()
-    val parts = name.trim().split("\\s+".toRegex())
-    return if (parts.size > 1) {
-        (parts[0][0].toString() + parts[1][0].toString()).uppercase()
-    } else {
-        name.take(2).uppercase()
-    }
-}
-
-private fun getAvatarGradient(name: String): Brush {
-    val hash = name.hashCode()
-    val index = Math.abs(hash) % 5
-    return when (index) {
-        0 -> Brush.linearGradient(listOf(Color(0xFF452B0E), Color(0xFF2C1B08)))
-        1 -> Brush.linearGradient(listOf(Color(0xFF12472B), Color(0xFF0A2919)))
-        2 -> Brush.linearGradient(listOf(Color(0xFF0E3E75), Color(0xFF072445)))
-        3 -> Brush.linearGradient(listOf(Color(0xFF421863), Color(0xFF260D3A)))
-        else -> Brush.linearGradient(listOf(Color(0xFF611221), Color(0xFF380812)))
-    }
-}
-
-private fun getAvatarTextColor(name: String): Color {
-    val hash = name.hashCode()
-    val index = Math.abs(hash) % 5
-    return when (index) {
-        0 -> Color(0xFFFFDCC1)
-        1 -> Color(0xFFC7F3C8)
-        2 -> Color(0xFFD3E4FF)
-        3 -> Color(0xFFF2DAFF)
-        else -> Color(0xFFFFDAD9)
-    }
-}
-
-private fun getMerchantIcon(name: String): ImageVector? {
-    val lower = name.lowercase()
-    return when {
-        lower.contains("zomato") || lower.contains("swiggy") || lower.contains("food") || lower.contains("restaurant") || lower.contains("dine") || lower.contains("cafe") -> Icons.Rounded.Restaurant
-        lower.contains("uber") || lower.contains("ola") || lower.contains("cab") || lower.contains("ride") || lower.contains("auto") || lower.contains("transport") -> Icons.Rounded.DirectionsCar
-        lower.contains("amazon") || lower.contains("flipkart") || lower.contains("tatacliq") || lower.contains("myntra") || lower.contains("mall") || lower.contains("shop") || lower.contains("store") || lower.contains("grocer") -> Icons.Rounded.ShoppingBag
-        lower.contains("netflix") || lower.contains("spotify") || lower.contains("hotstar") || lower.contains("prime") || lower.contains("music") || lower.contains("youtube") || lower.contains("media") || lower.contains("movie") || lower.contains("show") -> Icons.Rounded.PlayArrow
-        lower.contains("gym") || lower.contains("fit") || lower.contains("sport") || lower.contains("workout") -> Icons.Rounded.FitnessCenter
-        lower.contains("flight") || lower.contains("travel") || lower.contains("hotel") || lower.contains("trip") || lower.contains("makemytrip") || lower.contains("irctc") || lower.contains("rail") -> Icons.Rounded.Flight
-        lower.contains("hospital") || lower.contains("pharmacy") || lower.contains("med") || lower.contains("health") || lower.contains("clinic") || lower.contains("doctor") -> Icons.Rounded.MedicalServices
-        lower.contains("electric") || lower.contains("water") || lower.contains("gas") || lower.contains("bill") || lower.contains("recharge") || lower.contains("telecom") || lower.contains("jio") || lower.contains("airtel") || lower.contains("vi ") -> Icons.Rounded.Receipt
-        lower.contains("bank") || lower.contains("paytm") || lower.contains("gpay") || lower.contains("phonepe") || lower.contains("upi") || lower.contains("hdfc") || lower.contains("sbi") || lower.contains("icici") || lower.contains("axis") || lower.contains("transfer") -> Icons.Rounded.AccountBalance
-        lower.contains("card") || lower.contains("visa") || lower.contains("mastercard") || lower.contains("amex") || lower.contains("rupay") || lower.contains("credit") -> Icons.Rounded.CreditCard
-        else -> null
-    }
-}
-
-private fun formatTime(timestampMs: Long): String {
-    val date = Date(timestampMs)
-    val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-    return fmt.format(date)
-}
-
 private fun getAccountShortLabel(label: String?): String {
-    if (label == null || label == "__UNKNOWN__") return "Unknown"
-    
-    val runs = Regex("\\d+").findAll(label).toList()
-    val digits = if (runs.isNotEmpty()) runs.last().value.takeLast(4) else ""
-    
-    val cleanLabel = label
-        .replace(Regex("A/c|Card|Account", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("XX\\d*", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("\\s+"), " ")
-        .trim()
-        
-    val shortBank = when {
-        cleanLabel.contains("State Bank of India", ignoreCase = true) || cleanLabel.contains("SBI", ignoreCase = true) -> "SBI"
-        cleanLabel.contains("HDFC", ignoreCase = true) -> "HDFC"
-        cleanLabel.contains("ICICI", ignoreCase = true) -> "ICICI"
-        cleanLabel.contains("Axis", ignoreCase = true) -> "Axis"
-        cleanLabel.contains("Kotak", ignoreCase = true) -> "Kotak"
-        cleanLabel.contains("Standard Chartered", ignoreCase = true) -> "SCB"
-        cleanLabel.contains("Federal", ignoreCase = true) -> "Federal"
-        cleanLabel.contains("Paytm", ignoreCase = true) -> "Paytm"
-        cleanLabel.contains("PhonePe", ignoreCase = true) -> "PhonePe"
-        cleanLabel.isBlank() -> "Bank"
-        else -> {
-            val firstWord = cleanLabel.split(" ").firstOrNull() ?: "Bank"
-            if (firstWord.length > 8) firstWord.take(8) else firstWord
-        }
+    if (label.isNullOrBlank()) return "Unassigned"
+    val parts = label.trim().split(Regex("\\s+"))
+    val firstWord = parts.firstOrNull().orEmpty()
+    val shortBank = if (firstWord.length <= 5) {
+        firstWord.uppercase(Locale.ROOT)
+    } else {
+        firstWord.take(4).uppercase(Locale.ROOT)
     }
-    
-    return if (digits.isNotEmpty()) "$shortBank ••$digits" else shortBank
+    val digits = Regex("\\d{4}$").find(label)?.value.orEmpty()
+    return if (digits.isNotEmpty()) "$shortBank ··$digits" else label.trim()
 }
 
 internal fun selectedPeriodEmptyMessage(
@@ -1627,6 +1586,7 @@ fun ModelUpgradeBanner(
     onDismiss: () -> Unit
 ) {
     val recSlm = recommendation.recommendedSlm ?: return
+    val colors = PocketFinancerTheme.colors
     val ds = recommendation.downloadState
     val wasCancelled =
         !recommendation.isRunning &&
@@ -1637,13 +1597,13 @@ fun ModelUpgradeBanner(
         "ACCURACY UPGRADE AVAILABLE"
     }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainerLow),
-        border = BorderStroke(1.dp, M3_Primary.copy(alpha = 0.35f))
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(DirectionBRadii.card),
+        color = colors.surface,
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
@@ -1662,21 +1622,21 @@ fun ModelUpgradeBanner(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
-                            .background(M3_Primary.copy(alpha = 0.15f), CircleShape),
+                            .size(28.dp)
+                            .background(colors.surfaceRecessed, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Bolt,
                             contentDescription = null,
-                            tint = M3_Primary,
-                            modifier = Modifier.size(18.dp)
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                     Text(
                         text = eyebrow,
-                        color = M3_Primary,
-                        style = AppTypography.eyebrow
+                        color = colors.inkMuted,
+                        style = AppTypography.eyebrowBold
                     )
                 }
 
@@ -1688,7 +1648,7 @@ fun ModelUpgradeBanner(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Dismiss model upgrade",
-                            tint = M3_OnSurfaceVariant.copy(alpha = 0.7f),
+                            tint = colors.inkMuted,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1702,8 +1662,8 @@ fun ModelUpgradeBanner(
                     } else {
                         "Improve accuracy with ${recSlm.name}"
                     },
-                    color = M3_OnSurface,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    color = colors.inkPrimary,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                 )
                 Text(
                     text = if (recommendation.isDebugEmulatorOverride) {
@@ -1711,7 +1671,7 @@ fun ModelUpgradeBanner(
                     } else {
                         "Your phone supports a higher quality local AI model (~${"%.1f".format(recSlm.sizeGb)} GB) that can improve transaction extraction accuracy."
                     },
-                    color = M3_OnSurfaceVariant,
+                    color = colors.inkMuted,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -1720,7 +1680,7 @@ fun ModelUpgradeBanner(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(M3_SurfaceContainer, RoundedCornerShape(12.dp))
+                        .background(colors.surfaceRecessed, RoundedCornerShape(DirectionBRadii.row))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1728,13 +1688,13 @@ fun ModelUpgradeBanner(
                     Icon(
                         imageVector = Icons.Rounded.PauseCircle,
                         contentDescription = null,
-                        tint = M3_OnSurfaceVariant,
+                        tint = colors.inkMuted,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "Upgrade canceled. Downloaded progress is kept for when you resume.",
-                        color = M3_OnSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
@@ -1746,8 +1706,8 @@ fun ModelUpgradeBanner(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                M3_ErrorContainer.copy(alpha = 0.24f),
-                                RoundedCornerShape(12.dp)
+                                colors.vermilionSoft.compositeOver(colors.surface),
+                                RoundedCornerShape(DirectionBRadii.row)
                             )
                             .padding(12.dp),
                         verticalAlignment = Alignment.Top,
@@ -1756,13 +1716,13 @@ fun ModelUpgradeBanner(
                         Icon(
                             imageVector = Icons.Rounded.Warning,
                             contentDescription = null,
-                            tint = M3_Error,
+                            tint = colors.vermilion,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = error,
-                            color = M3_OnErrorContainer,
-                            style = MaterialTheme.typography.labelSmall
+                            color = colors.inkPrimary,
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
@@ -1776,27 +1736,25 @@ fun ModelUpgradeBanner(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(M3_SurfaceContainer, RoundedCornerShape(12.dp))
+                        .background(colors.surfaceRecessed, RoundedCornerShape(DirectionBRadii.row))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = M3_Primary,
-                        trackColor = M3_OutlineVariant.copy(alpha = 0.3f)
+                        color = colors.vermilion,
+                        trackColor = colors.rule
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = when {
-                                recommendation.isCancelling ->
-                                    "Cancelling model upgrade..."
-                                recommendation.isApplying ->
-                                    "Activating model..."
+                                recommendation.isCancelling -> "Cancelling model upgrade..."
+                                recommendation.isApplying -> "Activating model..."
                                 else -> "Preparing model upgrade..."
                             },
-                            color = M3_OnSurface,
+                            color = colors.inkPrimary,
                             style = AppTypography.bodySmallBold
                         )
                         Text(
@@ -1809,8 +1767,8 @@ fun ModelUpgradeBanner(
                                     else ->
                                         "Starting the background download service."
                                 },
-                            color = M3_OnSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall
+                            color = colors.inkMuted,
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
@@ -1818,8 +1776,8 @@ fun ModelUpgradeBanner(
                 recommendation.startBlockedMessage?.let { message ->
                     Text(
                         text = message,
-                        color = M3_OnSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
                 Row(
@@ -1828,14 +1786,17 @@ fun ModelUpgradeBanner(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDismiss) {
-                        Text("Later", color = M3_OnSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        Text("Later", color = colors.inkMuted)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = onUpgrade,
                         enabled = recommendation.startBlockedMessage == null,
-                        colors = ButtonDefaults.buttonColors(containerColor = M3_Primary),
-                        shape = RoundedCornerShape(100)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.inkPrimary,
+                            contentColor = colors.canvas
+                        ),
+                        shape = RoundedCornerShape(DirectionBRadii.row)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Download,
@@ -1848,8 +1809,7 @@ fun ModelUpgradeBanner(
                                 wasCancelled -> "Resume Upgrade"
                                 recommendation.error != null -> "Retry Upgrade"
                                 else -> "Upgrade Model"
-                            },
-                            style = AppTypography.titleSmallBold
+                            }
                         )
                     }
                 }
@@ -1864,15 +1824,11 @@ fun ModelUpgradeBanner(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = null,
-                            tint = M3_OnSurfaceVariant,
+                            tint = colors.vermilion,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Cancel upgrade",
-                            color = M3_OnSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                        Text("Cancel upgrade", color = colors.vermilion)
                     }
                 }
             }

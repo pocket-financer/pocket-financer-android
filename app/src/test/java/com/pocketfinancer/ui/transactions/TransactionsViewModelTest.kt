@@ -323,6 +323,80 @@ class TransactionsViewModelTest {
             collector.cancel()
         }
 
+    @Test
+    fun `prepareTimelineJumpToDate clears conflicting filters and sets highlighted date`() =
+        runTest(testDispatcher) {
+            val txs = listOf(
+                tx("1", 500.0, "Coffee Roasters", TransactionType.DEBIT, 3_000L, "acct-1", "HDFC ••1234"),
+                tx("2", 1_500.0, "Payroll Deposit", TransactionType.CREDIT, 2_000L, "acct-2", "ICICI ••5678")
+            )
+            val viewModel = buildViewModel(txs)
+            val collector = backgroundScope.launch { viewModel.uiState.collect() }
+            runCurrent()
+
+            // Set conflicting filters that hide tx "2"
+            viewModel.updateSegment("Debits")
+            viewModel.selectAccount("acct-1")
+            viewModel.updateSearchQuery("Coffee")
+            viewModel.updateSortOption(SortOption.AMOUNT_ASC)
+            runCurrent()
+            assertEquals(listOf("1"), viewModel.uiState.value.transactions.map { it.id })
+
+            // Jump from Home heatmap must clear all conflicting filters and highlight target date
+            viewModel.prepareTimelineJumpToDate("2026-11-29")
+            runCurrent()
+
+            val state = viewModel.uiState.value
+            assertEquals("All", state.activeSegment)
+            assertEquals("All", state.selectedAccountId)
+            assertEquals("", state.searchQuery)
+            assertEquals(SortOption.DATE_DESC, state.sortOption)
+            assertEquals("2026-11-29", state.highlightedDateIso)
+            assertEquals(listOf("1", "2"), state.transactions.map { it.id })
+
+            // Subsequent user filter interaction clears the jump highlight
+            viewModel.updateSegment("Credits")
+            runCurrent()
+            assertNull(viewModel.uiState.value.highlightedDateIso)
+
+            collector.cancel()
+        }
+
+    @Test
+    fun `timelineDateHeaderIndex accounts for optional live queued and review prefixes`() {
+        val keys = listOf("2026-12-05", "2026-12-03", "2026-11-29")
+        assertEquals(
+            4,
+            timelineDateHeaderIndex(
+                dateKeys = keys,
+                targetIsoDate = "2026-11-29",
+                hasLiveSummary = false,
+                processingCount = 0,
+                reviewCount = 0
+            )
+        )
+        // live(1) + processing(1 header + 2 rows) + review(1 header + 1 row) = 6 prefix items
+        assertEquals(
+            10,
+            timelineDateHeaderIndex(
+                dateKeys = keys,
+                targetIsoDate = "2026-11-29",
+                hasLiveSummary = true,
+                processingCount = 2,
+                reviewCount = 1
+            )
+        )
+        assertNull(
+            timelineDateHeaderIndex(
+                dateKeys = keys,
+                targetIsoDate = "2026-11-01",
+                hasLiveSummary = false,
+                processingCount = 0,
+                reviewCount = 0
+            )
+        )
+    }
+
     private fun buildViewModel(
         transactions: List<Transaction>,
         transactionRepository: TransactionRepository = mockk<TransactionRepository>().apply {

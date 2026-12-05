@@ -5,8 +5,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.testTag
+import com.pocketfinancer.ui.home.CashFlowHeatmapMath
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -70,6 +74,8 @@ fun TransactionsScreen(
     onOpenReview: (String) -> Unit = {},
     activeLiveSummary: LiveEngineActiveSummary? = null,
     onInspectLiveEngine: (SmsProcessingTarget?) -> Unit = {},
+    jumpToDateIso: String? = null,
+    onConsumeJumpToDate: () -> Unit = {},
     viewModel: TransactionsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -82,6 +88,8 @@ fun TransactionsScreen(
     var isSearching by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    var pendingScrollDateIso by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isSearching) {
         if (isSearching) {
@@ -89,6 +97,14 @@ fun TransactionsScreen(
         }
     }
     LaunchedEffect(Unit) { viewModel.refreshNativeWork() }
+    LaunchedEffect(jumpToDateIso) {
+        if (jumpToDateIso != null) {
+            isSearching = false
+            viewModel.prepareTimelineJumpToDate(jumpToDateIso)
+            pendingScrollDateIso = jumpToDateIso
+            onConsumeJumpToDate()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -394,6 +410,38 @@ fun TransactionsScreen(
                 state.transactions.groupBy { formatDateKey(it.date) }
             }
 
+            LaunchedEffect(
+                pendingScrollDateIso,
+                groupedTransactions,
+                activeLiveSummary,
+                state.processingOperations.size,
+                state.reviewCases.size,
+                state.activeSegment,
+                state.selectedAccountId,
+                state.searchQuery,
+                state.sortOption
+            ) {
+                val targetDate = pendingScrollDateIso ?: return@LaunchedEffect
+                if (
+                    state.activeSegment == "All" &&
+                    state.selectedAccountId == "All" &&
+                    state.searchQuery.isEmpty() &&
+                    state.sortOption == SortOption.DATE_DESC
+                ) {
+                    val targetIndex = timelineDateHeaderIndex(
+                        dateKeys = groupedTransactions.keys.toList(),
+                        targetIsoDate = targetDate,
+                        hasLiveSummary = activeLiveSummary != null,
+                        processingCount = state.processingOperations.size,
+                        reviewCount = state.reviewCases.size
+                    )
+                    if (targetIndex != null) {
+                        listState.animateScrollToItem(targetIndex)
+                        pendingScrollDateIso = null
+                    }
+                }
+            }
+
             val hasNativeWork =
                 activeLiveSummary != null ||
                     state.processingOperations.isNotEmpty() ||
@@ -419,6 +467,7 @@ fun TransactionsScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .weight(1f)
@@ -533,11 +582,13 @@ fun TransactionsScreen(
                         val dayDebits = txList.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
                         val dayCredits = txList.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
 
-                        item {
+                        item(key = "day-header-$dateKey") {
                             DayHeaderRow(
                                 dateText = formatDayHeader(txList.first().date),
                                 debitTotal = dayDebits,
-                                creditTotal = dayCredits
+                                creditTotal = dayCredits,
+                                isoDate = dateKey,
+                                isHighlighted = state.highlightedDateIso == dateKey
                             )
                         }
 
@@ -1237,43 +1288,86 @@ internal fun shouldShowTransactionsEmptyState(
 fun DayHeaderRow(
     dateText: String,
     debitTotal: Double,
-    creditTotal: Double
+    creditTotal: Double,
+    isoDate: String = "",
+    isHighlighted: Boolean = false
 ) {
+    val colors = PocketFinancerTheme.colors
+    val rowBackground = if (isHighlighted) {
+        colors.vermilionSoft.compositeOver(colors.surface)
+    } else {
+        M3_Surface.copy(alpha = 0.95f)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(M3_Surface.copy(alpha = 0.95f))
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .then(
+                if (isoDate.isNotEmpty()) {
+                    Modifier.testTag("timeline-day-header-$isoDate")
+                } else {
+                    Modifier
+                }
+            )
+            .background(rowBackground)
+            .height(IntrinsicSize.Min),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = dateText.uppercase(),
-            color = M3_OnSurfaceVariant,
-            style = MaterialTheme.typography.labelSmall
-        )
+        if (isHighlighted) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(colors.vermilion)
+            )
+        }
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (debitTotal > 0.0) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
-                    text = "↓ ₹${String.format("%,.0f", debitTotal)}",
-                    color = M3_OnErrorContainer,
+                    text = dateText.uppercase(),
+                    color = if (isHighlighted) colors.vermilion else M3_OnSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier
-                        .background(M3_ErrorContainer, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                    fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Normal
                 )
+                if (isHighlighted) {
+                    Text(
+                        text = "· JUMPED",
+                        color = colors.vermilion,
+                        style = AppTypography.eyebrowBold
+                    )
+                }
             }
-            if (creditTotal > 0.0) {
-                Text(
-                    text = "↑ ₹${String.format("%,.0f", creditTotal)}",
-                    color = M3_OnPosContainer,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier
-                        .background(M3_PosContainer, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (debitTotal > 0.0) {
+                    Text(
+                        text = "↓ ₹${String.format("%,.0f", debitTotal)}",
+                        color = M3_OnErrorContainer,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .background(M3_ErrorContainer, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                if (creditTotal > 0.0) {
+                    Text(
+                        text = "↑ ₹${String.format("%,.0f", creditTotal)}",
+                        color = M3_OnPosContainer,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .background(M3_PosContainer, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
     }
@@ -1398,10 +1492,23 @@ fun TransactionItem(
 
 // ── Helpers ──
 
-private fun formatDateKey(timestampMs: Long): String {
-    val date = Date(timestampMs)
-    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-    return fmt.format(date)
+private fun formatDateKey(timestampMs: Long): String =
+    CashFlowHeatmapMath.isoDateForEpochMillis(timestampMs)
+
+internal fun timelineDateHeaderIndex(
+    dateKeys: List<String>,
+    targetIsoDate: String,
+    hasLiveSummary: Boolean,
+    processingCount: Int,
+    reviewCount: Int
+): Int? {
+    val groupIndex = dateKeys.indexOf(targetIsoDate)
+    if (groupIndex < 0) return null
+    var prefixCount = 0
+    if (hasLiveSummary) prefixCount += 1
+    if (processingCount > 0) prefixCount += 1 + processingCount
+    if (reviewCount > 0) prefixCount += 1 + reviewCount
+    return prefixCount + groupIndex * 2
 }
 
 private fun formatDayHeader(timestampMs: Long): String {
