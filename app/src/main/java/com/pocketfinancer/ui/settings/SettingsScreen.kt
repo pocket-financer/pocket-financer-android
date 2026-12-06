@@ -148,9 +148,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         onCancelRecommendedUpgrade = viewModel::cancelRecommendedModelUpgrade,
         onRequestErase = { showEraseConfirmation = true },
         onGbnfGrammarChange = viewModel::setGbnfGrammarEnabled,
-        onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates,
-        onRunTestSms = viewModel::runTestSms,
-        onCancelTestSms = viewModel::cancelTestSms
+        onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates
     )
 
     if (showEraseConfirmation) {
@@ -225,9 +223,7 @@ internal fun SettingsScreenContent(
     onCancelRecommendedUpgrade: () -> Unit = {},
     onRequestErase: () -> Unit = {},
     onGbnfGrammarChange: (Boolean) -> Unit = {},
-    onStrictSpanCoordinatesChange: (Boolean) -> Unit = {},
-    onRunTestSms: () -> Unit = {},
-    onCancelTestSms: () -> Unit = {}
+    onStrictSpanCoordinatesChange: (Boolean) -> Unit = {}
 ) {
     val colors = PocketFinancerTheme.colors
     Column(
@@ -306,9 +302,7 @@ internal fun SettingsScreenContent(
                 onDownloadSelectedModel = onDownloadSelectedModel,
                 onCancelDownload = onCancelDownload,
                 onLoadSelectedModel = onLoadSelectedModel,
-                onUnloadModel = onUnloadModel,
-                onRunTestSms = onRunTestSms,
-                onCancelTestSms = onCancelTestSms
+                onUnloadModel = onUnloadModel
             )
         }
 
@@ -812,7 +806,6 @@ private fun OnDeviceAiGroup(
                     label = "Prepare model (${selected.sizeMb} MB)",
                     enabled = !state.runtimeBusy &&
                         !state.flowBusy &&
-                        !state.testRunning &&
                         !state.loadingModel &&
                         !state.resetRunning,
                     onClick = onDownloadSelectedModel
@@ -930,7 +923,6 @@ private fun RecommendedModelUpgradeSection(
                 enabled = upgrade.startBlockedMessage == null &&
                     !state.flowBusy &&
                     !state.resetRunning &&
-                    !state.testRunning &&
                     !state.loadingModel,
                 onClick = onStartUpgrade
             )
@@ -1205,9 +1197,7 @@ private fun LlamaEngineDiagnosticsSection(
     onDownloadSelectedModel: () -> Unit,
     onCancelDownload: () -> Unit,
     onLoadSelectedModel: () -> Unit,
-    onUnloadModel: () -> Unit,
-    onRunTestSms: () -> Unit,
-    onCancelTestSms: () -> Unit
+    onUnloadModel: () -> Unit
 ) {
     val colors = PocketFinancerTheme.colors
     val ds = state.downloadState
@@ -1296,7 +1286,6 @@ private fun LlamaEngineDiagnosticsSection(
                         enabled = state.selectedSlm != null &&
                             !state.runtimeBusy &&
                             !state.flowBusy &&
-                            !state.testRunning &&
                             !state.loadingModel &&
                             !state.resetRunning,
                         onClick = onDownloadSelectedModel,
@@ -1317,34 +1306,6 @@ private fun LlamaEngineDiagnosticsSection(
                     modifier = Modifier.weight(1f)
                 )
             }
-        }
-
-        DirectionBSecondaryButton(
-            label = if (state.testRunning) "Cancel Test SMS" else "Run Test SMS",
-            enabled = state.testRunning || state.canRunTest,
-            onClick = if (state.testRunning) onCancelTestSms else onRunTestSms
-        )
-
-        state.testProgress?.let { progress ->
-            Text(text = progress, color = colors.inkMuted, style = AppTypography.monoBodyBold)
-        }
-        state.filterLogs?.let { logs ->
-            OutputBox(title = "SMS Filter Pipeline Logs", content = logs.joinToString("\n"))
-        }
-        state.sessionCacheLogs?.let { logs ->
-            OutputBox(title = "KV Cache Session Logs", content = logs.joinToString("\n"))
-        }
-        state.slmPrompt?.let { prompt ->
-            OutputBox(title = "Complete SLM Input Prompt", content = prompt)
-        }
-        state.testResult?.let { result ->
-            OutputBox(title = "Diagnostic Result", content = result)
-        }
-        state.testParsed?.let { parsed ->
-            OutputBox(title = "Decision Trace", content = parsed)
-        }
-        state.testError?.let { error ->
-            Text(text = error, color = colors.vermilion, style = AppTypography.monoBody)
         }
     }
 }
@@ -1641,33 +1602,6 @@ private fun LabelValue(label: String, value: String) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-private fun OutputBox(title: String, content: String) {
-    val colors = PocketFinancerTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = title,
-            color = colors.inkMuted,
-            style = AppTypography.eyebrow.copy(fontSize = 10.sp)
-        )
-        Surface(
-            color = colors.surfaceRecessed,
-            shape = RoundedCornerShape(DirectionBRadii.chip),
-            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = content,
-                color = colors.inkPrimary,
-                style = AppTypography.monoBody.copy(fontSize = 11.sp),
-                modifier = Modifier.padding(10.dp)
-            )
-        }
     }
 }
 

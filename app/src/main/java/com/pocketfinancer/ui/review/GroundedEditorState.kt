@@ -328,7 +328,16 @@ object GroundedEditorEngine {
     fun setExplicitDirection(
         draft: GroundedEditorDraft,
         direction: TransactionType
-    ): GroundedEditorDraft = draft.copy(direction = direction)
+    ): GroundedEditorDraft {
+        val dirWire = if (direction == TransactionType.CREDIT) "credit" else "debit"
+        val currentSpan = draft.spanFor(GroundedField.DIRECTION)
+        val keepTokens = currentSpan != null &&
+            SmsReviewGrounding.directionGrounded(dirWire, currentSpan.text)
+        return draft.copy(
+            direction = direction,
+            directionTokenIndices = if (keepTokens) draft.directionTokenIndices else emptyList()
+        )
+    }
 
     fun seedForEdit(
         transaction: Transaction,
@@ -424,7 +433,7 @@ object GroundedEditorEngine {
         val tokens = tokenize(source)
         val proposal = details.groundedProposal
         val retained = details.retainedEvidence
-        val currency = proposal?.currency
+        var currency = proposal?.currency
             ?: retained?.primaryCurrency
             ?: "INR"
 
@@ -439,7 +448,14 @@ object GroundedEditorEngine {
         retained?.slmFields?.forEach { (field, evidence) ->
             if (evidence.validationState == "valid") {
                 when (field) {
-                    "amount" -> amountSpan = evidence.sourceSpan
+                    "amount" -> {
+                        amountSpan = evidence.sourceSpan
+                        evidence.normalizedValueJson?.let { json ->
+                            runCatching {
+                                JSONObject(json).optString("currency").trim().uppercase(Locale.ROOT)
+                            }.getOrNull()?.takeIf(String::isNotBlank)?.let { currency = it }
+                        }
+                    }
                     "direction" -> {
                         directionSpan = evidence.sourceSpan
                         evidence.normalizedValueJson?.trim('"')?.let { dir ->
@@ -454,6 +470,8 @@ object GroundedEditorEngine {
         }
 
         // Apply any saved draft corrections
+        var draftAccountId: String? = null
+        var hasDraftAccountId = false
         details.draftCorrections.forEach { corr ->
             val span = corr.evidenceJson?.let { json ->
                 runCatching {
@@ -466,7 +484,14 @@ object GroundedEditorEngine {
                 }.getOrNull()
             }
             when (corr.field) {
-                "amount" -> amountSpan = span
+                "amount" -> {
+                    amountSpan = span
+                    if (corr.newValueJson != "null") {
+                        runCatching {
+                            JSONObject(corr.newValueJson).optString("currency").trim().uppercase(Locale.ROOT)
+                        }.getOrNull()?.takeIf(String::isNotBlank)?.let { currency = it }
+                    }
+                }
                 "direction" -> {
                     directionSpan = span
                     val v = corr.newValueJson.trim('"')
@@ -477,14 +502,47 @@ object GroundedEditorEngine {
                     }
                 }
                 "account" -> accountSpan = span
+                "account_id" -> {
+                    hasDraftAccountId = true
+                    val candidate = if (corr.newValueJson == "null") {
+                        null
+                    } else {
+                        runCatching {
+                            JSONObject("{\"value\":${corr.newValueJson}}").getString("value")
+                        }.getOrNull()
+                    }
+                    draftAccountId = candidate?.takeIf { id -> details.accounts.any { it.id == id } }
+                }
                 "counterparty" -> merchantSpan = span
             }
         }
 
         val amountIdx = matchingTokenIndices(tokens, amountSpan)
-        val dirIdx = matchingTokenIndices(tokens, directionSpan)
+        val rawDirIdx = matchingTokenIndices(tokens, directionSpan)
             .filterNot { it in amountIdx }
-            .take(1)
+        val dirWireSeed = when (direction) {
+            TransactionType.CREDIT -> "credit"
+            TransactionType.DEBIT -> "debit"
+            null -> null
+        }
+        val dirIdx = if (rawDirIdx.isNotEmpty() && dirWireSeed != null) {
+            val firstTok = tokens.getOrNull(rawDirIdx.first())
+            val lastTok = tokens.getOrNull(rawDirIdx.last())
+            val candidateSpan = if (firstTok != null && lastTok != null) {
+                runCatching {
+                    SmsReviewGrounding.span(source, firstTok.span.startScalar, lastTok.span.endScalar)
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (candidateSpan != null && SmsReviewGrounding.directionGrounded(dirWireSeed, candidateSpan.text)) {
+                rawDirIdx
+            } else {
+                emptyList()
+            }
+        } else {
+            rawDirIdx
+        }
         val accIdx = matchingTokenIndices(tokens, accountSpan)
             .filterNot { it in amountIdx || it in dirIdx }
         val merchIdx = matchingTokenIndices(tokens, merchantSpan)
@@ -500,7 +558,19 @@ object GroundedEditorEngine {
         val domainAccounts = details.accounts.map { entity ->
             Account(id = entity.id, name = entity.name, bank = entity.bank, type = entity.type)
         }
-        val matchedAccount = accountSpan?.text?.let { matchAccount(it, domainAccounts) }
+        val reasonCodes = parseReviewReasonCodes(details.reviewCase.reasonCodesJson)
+        val accountAmbiguous = proposal?.accountStatus == "ambiguous" ||
+            reasonCodes.contains("account_ambiguous")
+        val matchedAccount = if (accountAmbiguous) {
+            null
+        } else {
+            accountSpan?.text?.let { matchAccount(it, domainAccounts) }
+        }
+        val initialAccountId = when {
+            hasDraftAccountId -> draftAccountId
+            accountAmbiguous -> null
+            else -> matchedAccount?.id ?: proposal?.resolvedAccountId
+        }
 
         return GroundedEditorDraft(
             mode = GroundedEditorMode.REVIEW,
@@ -521,7 +591,7 @@ object GroundedEditorEngine {
             directionTokenIndices = dirIdx,
             accountTokenIndices = accIdx,
             direction = direction,
-            selectedAccountId = matchedAccount?.id ?: proposal?.resolvedAccountId,
+            selectedAccountId = initialAccountId,
             manualFallbackExpanded = tokens.isEmpty()
         )
     }
@@ -565,11 +635,20 @@ object GroundedEditorEngine {
             }
         )
 
-        val dirSpan = draft.spanFor(GroundedField.DIRECTION)
         val dirWire = when (draft.direction) {
             TransactionType.CREDIT -> "credit"
             TransactionType.DEBIT -> "debit"
             null -> null
+        }
+        val rawDirSpan = draft.spanFor(GroundedField.DIRECTION)
+        val dirSpan = if (
+            rawDirSpan != null &&
+            dirWire != null &&
+            SmsReviewGrounding.directionGrounded(dirWire, rawDirSpan.text)
+        ) {
+            rawDirSpan
+        } else {
+            null
         }
         addCorrection(
             field = "direction",
@@ -619,7 +698,7 @@ object GroundedEditorEngine {
                         cleaned.contains(acc.bank, ignoreCase = true)
                 }
                 if (bankFiltered != null) return bankFiltered
-                return digitMatches.first()
+                return null
             }
         }
         return accounts.firstOrNull { acc ->

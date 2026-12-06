@@ -84,7 +84,8 @@ data class SmsAutomaticTransactionInput(
     val processingResultJson: String,
     val transactionFingerprint: String,
     val checksJson: String,
-    val accountResolutionJson: String
+    val accountResolutionJson: String,
+    val primaryCurrency: String? = null
 )
 
 data class SmsAutomaticPersistenceReceipt(
@@ -92,7 +93,9 @@ data class SmsAutomaticPersistenceReceipt(
     val revisionId: String
 )
 
-class SmsAutomaticPersistenceConflict(message: String) : IllegalStateException(message)
+open class SmsAutomaticPersistenceConflict(message: String) : IllegalStateException(message)
+
+class SmsAutomaticDuplicateWindowConflict(message: String) : SmsAutomaticPersistenceConflict(message)
 
 class SmsProcessingStoreException(message: String) : IllegalStateException(message)
 
@@ -146,9 +149,52 @@ class SmsProcessingStore @Inject constructor(
         source: AdmittedSmsSourceEntity,
         createOperation: suspend (AdmittedSmsSourceEntity) -> String?
     ): SmsProcessingAdmission = database.withTransaction {
-        val existingSource = dao.getSourceByIdentity(source.sourceConnector, source.sourceMessageId)
+        val (storedSource, earlyResult) = checkOrAdmitSourceLocked(source)
+        if (earlyResult != null) return@withTransaction earlyResult
+        val admitted = checkNotNull(storedSource)
+        val operationId = createOperation(admitted)
+            ?: return@withTransaction SmsProcessingAdmission.AwaitingConfiguration
+        val operation = dao.getOperation(operationId) ?: error("Processing snapshot was not persisted")
+        check(operation.sourceId == admitted.id && operation.parentOperationId == null)
+        val claim = claim(operationId, System.currentTimeMillis())
+        SmsProcessingAdmission.Claimed(admitted, operation, claim)
+    }
+
+    /**
+     * Admits the source in a short Room transaction, executes [prepareOutsideTransaction]
+     * without holding a SQLite write lock (for model SHA-256 / asset verification),
+     * then re-validates source state and creates/claims the operation atomically.
+     */
+    suspend fun <T> admitForProcessingPrepared(
+        source: AdmittedSmsSourceEntity,
+        prepareOutsideTransaction: suspend (AdmittedSmsSourceEntity) -> T?,
+        createOperation: suspend (AdmittedSmsSourceEntity, T) -> String
+    ): SmsProcessingAdmission {
+        val (storedSource, earlyResult) = database.withTransaction {
+            checkOrAdmitSourceLocked(source)
+        }
+        if (earlyResult != null) return earlyResult
+        val admitted = checkNotNull(storedSource)
+        val prepared = prepareOutsideTransaction(admitted)
+            ?: return SmsProcessingAdmission.AwaitingConfiguration
+        return database.withTransaction {
+            val (recheckedSource, concurrentOutcome) = checkOrAdmitSourceLocked(source)
+            if (concurrentOutcome != null) return@withTransaction concurrentOutcome
+            val ownedSource = checkNotNull(recheckedSource)
+            val operationId = createOperation(ownedSource, prepared)
+            val operation = dao.getOperation(operationId) ?: error("Processing snapshot was not persisted")
+            check(operation.sourceId == ownedSource.id && operation.parentOperationId == null)
+            val claim = claim(operationId, System.currentTimeMillis())
+            SmsProcessingAdmission.Claimed(ownedSource, operation, claim)
+        }
+    }
+
+    private suspend fun checkOrAdmitSourceLocked(
+        source: AdmittedSmsSourceEntity
+    ): Pair<AdmittedSmsSourceEntity?, SmsProcessingAdmission?> {
+        val existingSource = findMatchingAdmittedSource(source)
         if (existingSource != null && !sameSourceEvidence(existingSource, source)) {
-            return@withTransaction SmsProcessingAdmission.Conflict
+            return null to SmsProcessingAdmission.Conflict
         }
         val activeOperation = existingSource?.let { dao.getUnsettledOperationForSource(it.id) }
         val saved = if (activeOperation == null) {
@@ -156,14 +202,14 @@ class SmsProcessingStore @Inject constructor(
         } else emptyList()
         // A rejected legacy-ledger delivery must not establish source evidence.
         if (saved.any { !sameLedgerSourceEvidence(it, source) }) {
-            return@withTransaction SmsProcessingAdmission.Conflict
+            return null to SmsProcessingAdmission.Conflict
         }
         val storedSource = existingSource ?: run {
             admitSource(source)
             dao.getSource(source.id) ?: error("Admitted SMS source disappeared")
         }
         if (saved.isNotEmpty()) {
-            return@withTransaction SmsProcessingAdmission.Saved(saved.map { it.id })
+            return null to SmsProcessingAdmission.Saved(saved.map { it.id })
         }
         val existingOperation = activeOperation ?: dao.getLatestOperationForSource(storedSource.id)
         if (existingOperation != null) {
@@ -172,25 +218,36 @@ class SmsProcessingStore @Inject constructor(
                 if (existingOperation.ownerToken != null &&
                     (existingOperation.claimExpiresAt ?: Long.MIN_VALUE) > now
                 ) {
-                    return@withTransaction SmsProcessingAdmission.Busy(existingOperation.id)
+                    return null to SmsProcessingAdmission.Busy(existingOperation.id)
                 }
                 // Old ready snapshots are not executable here. Recover visibly
                 // instead of silently capturing today's settings on replay.
                 retainUnownedForReview(existingOperation.id, "operation_interrupted", now)
             }
             val review = dao.getReviewCaseForOperation(existingOperation.id)
-            return@withTransaction SmsProcessingAdmission.Existing(
+            return null to SmsProcessingAdmission.Existing(
                 dao.getOperation(existingOperation.id) ?: error("Processing operation disappeared"),
                 review?.id,
                 review?.state
             )
         }
-        val operationId = createOperation(storedSource)
-            ?: return@withTransaction SmsProcessingAdmission.AwaitingConfiguration
-        val operation = dao.getOperation(operationId) ?: error("Processing snapshot was not persisted")
-        check(operation.sourceId == storedSource.id && operation.parentOperationId == null)
-        val claim = claim(operationId, System.currentTimeMillis())
-        SmsProcessingAdmission.Claimed(storedSource, operation, claim)
+        return storedSource to null
+    }
+
+    private suspend fun findMatchingAdmittedSource(
+        source: AdmittedSmsSourceEntity
+    ): AdmittedSmsSourceEntity? {
+        dao.getSourceByIdentity(source.sourceConnector, source.sourceMessageId)?.let { return it }
+        if (source.sourceProviderMessageId != null) {
+            return dao.findSourceByIdentityOrFingerprint(
+                connector = source.sourceConnector,
+                messageId = source.sourceMessageId,
+                providerMessageId = source.sourceProviderMessageId,
+                fingerprint = source.sourceFingerprint,
+                alternateFingerprint = source.sourceAlternateFingerprint
+            )?.takeIf { it.sourceProviderMessageId == null }
+        }
+        return null
     }
 
     /**
@@ -211,17 +268,81 @@ class SmsProcessingStore @Inject constructor(
         saved.map { it.id }
     }
 
+    /**
+     * Read-only discovery disposition checking saved transactions, verified
+     * body-free tombstones (including broadcast->provider tombstones), and open
+     * review cases so historical scans do not re-queue rejected or open items.
+     */
+    suspend fun discoverySourceDisposition(
+        source: AdmittedSmsSourceEntity
+    ): String = database.withTransaction {
+        if (source.sourceProviderMessageId == null) return@withTransaction DISPOSITION_PROCESS
+        val stored = findMatchingAdmittedSource(source)
+        if (stored != null && !sameSourceEvidence(stored, source)) {
+            return@withTransaction DISPOSITION_PROCESS
+        }
+        val saved = dao.getTransactionsForSourceIdentity(source.sourceConnector, source.sourceMessageId)
+            .ifEmpty {
+                database.transactionDao().findBySource(
+                    connector = source.sourceConnector,
+                    messageId = source.sourceMessageId,
+                    providerMessageId = source.sourceProviderMessageId,
+                    fingerprint = source.sourceFingerprint,
+                    alternateFingerprint = source.sourceAlternateFingerprint
+                )?.let(::listOf).orEmpty()
+            }
+        if (saved.isNotEmpty()) {
+            if (saved.any { !sameLedgerSourceEvidence(it, source) }) {
+                return@withTransaction DISPOSITION_PROCESS
+            }
+            if (stored != null && dao.getUnsettledOperationForSource(stored.id) != null) {
+                return@withTransaction DISPOSITION_PROCESS
+            }
+            return@withTransaction DISPOSITION_ALREADY_SAVED
+        }
+        if (stored == null) return@withTransaction DISPOSITION_PROCESS
+        if (stored.retentionState in TOMBSTONE_RETENTION_STATES) {
+            return@withTransaction DISPOSITION_TOMBSTONED
+        }
+        val latestOp = dao.getLatestOperationForSource(stored.id) ?: return@withTransaction DISPOSITION_PROCESS
+        if (latestOp.state == "discarded") return@withTransaction DISPOSITION_TOMBSTONED
+        val reviewState = dao.getReviewCaseForOperation(latestOp.id)?.state
+        if (reviewState in setOf("open", "draft", "waiting_retry")) {
+            return@withTransaction DISPOSITION_OPEN_REVIEW
+        }
+        if (reviewState == "rejected") {
+            return@withTransaction DISPOSITION_TOMBSTONED
+        }
+        DISPOSITION_PROCESS
+    }
+
     private fun sameSourceEvidence(
         stored: AdmittedSmsSourceEntity,
         incoming: AdmittedSmsSourceEntity
-    ): Boolean = stored.sourceFingerprint == incoming.sourceFingerprint &&
-        stored.sourceProviderMessageId == incoming.sourceProviderMessageId &&
-        stored.sourceTimestamp == incoming.sourceTimestamp &&
-        stored.messageType == incoming.messageType &&
-        // Existing terminal-none / prefilter-excluded retention erased these fields. Its retained
-        // fingerprint is an integrity check, never the lookup identity.
-        (stored.retentionState in TOMBSTONE_RETENTION_STATES ||
-            (stored.rawMessage == incoming.rawMessage && stored.sender == incoming.sender))
+    ): Boolean {
+        val bodyAndSenderMatch = stored.retentionState in TOMBSTONE_RETENTION_STATES ||
+            (stored.rawMessage == incoming.rawMessage && stored.sender == incoming.sender)
+        if (!bodyAndSenderMatch || stored.messageType != incoming.messageType) {
+            return false
+        }
+        if (stored.sourceProviderMessageId == incoming.sourceProviderMessageId) {
+            return stored.sourceFingerprint == incoming.sourceFingerprint &&
+                stored.sourceTimestamp == incoming.sourceTimestamp
+        }
+        // Broadcast (providerless) -> ContentProvider convergence matches via fingerprint/alternate.
+        return stored.sourceProviderMessageId == null &&
+            incoming.sourceProviderMessageId != null &&
+            sameFingerprintEvidence(stored, incoming)
+    }
+
+    private fun sameFingerprintEvidence(
+        stored: AdmittedSmsSourceEntity,
+        incoming: AdmittedSmsSourceEntity
+    ): Boolean = stored.sourceFingerprint == incoming.sourceFingerprint ||
+        stored.sourceFingerprint == incoming.sourceAlternateFingerprint ||
+        (stored.sourceAlternateFingerprint != null &&
+            (stored.sourceAlternateFingerprint == incoming.sourceFingerprint ||
+                stored.sourceAlternateFingerprint == incoming.sourceAlternateFingerprint))
 
     private fun sameLedgerSourceEvidence(
         stored: TransactionEntity,
@@ -492,7 +613,7 @@ class SmsProcessingStore @Inject constructor(
         claim: SmsOperationClaim,
         semanticResultJson: String,
         now: Long,
-        contractVersion: String = "pocketfinancer.processing-result/2",
+        contractVersion: String = "pocketfinancer.processing-result/3",
         recognitionDecision: String = "posted",
         transactionFingerprint: String? = null
     ) = database.withTransaction {
@@ -522,38 +643,55 @@ class SmsProcessingStore @Inject constructor(
         minorUnits: Long? = null,
         currency: String? = null,
         occurredAtEpochMs: Long? = null,
-        duplicateWindowMs: Long = DUPLICATE_WINDOW_MS
-    ): SmsDuplicateMatchCounts = SmsDuplicateMatchCounts(
-        persistedSourceEvents = dao.countPersistedSourceEvents(
-            operationId, sourceId, stableEventId
-        ),
-        matchingSourceEvents = dao.countMatchingSourceEvents(
-            operationId, sourceId, stableEventId
-        ),
-        matchingTransactionFingerprints = dao.countMatchingTransactionFingerprints(
-            operationId, transactionFingerprint
-        ),
-        windowDuplicateMatches = if (
+        duplicateWindowMs: Long = DUPLICATE_WINDOW_MS,
+        primaryCurrency: String? = null
+    ): SmsDuplicateMatchCounts {
+        val windowMatches = if (
             accountId != null &&
             direction != null &&
             minorUnits != null &&
             currency != null &&
             occurredAtEpochMs != null
         ) {
-            database.transactionDao().countMatchingTransactionsInWindow(
+            val normalizedCurrency = currency.uppercase()
+            val scale = CurrencyScaleRegistry.scale(normalizedCurrency) ?: 2
+            val includeLegacy = if (
+                primaryCurrency == null || normalizedCurrency.equals(primaryCurrency, ignoreCase = true)
+            ) 1 else 0
+            database.transactionDao().findMatchingTransactionsInWindow(
                 accountId = accountId,
                 direction = direction,
                 minorUnits = minorUnits,
-                currency = currency.uppercase(),
+                currency = normalizedCurrency,
                 occurredAtEpochMs = occurredAtEpochMs,
                 windowMs = duplicateWindowMs,
                 excludeSourceId = sourceId,
-                excludeOperationId = operationId
-            )
+                excludeOperationId = operationId,
+                includeLegacyNullCurrency = includeLegacy,
+                scaleFactor = scaleFactor(scale)
+            ).size
         } else {
             0
         }
-    )
+        return SmsDuplicateMatchCounts(
+            persistedSourceEvents = dao.countPersistedSourceEvents(
+                operationId, sourceId, stableEventId
+            ),
+            matchingSourceEvents = dao.countMatchingSourceEvents(
+                operationId, sourceId, stableEventId
+            ),
+            matchingTransactionFingerprints = dao.countMatchingTransactionFingerprints(
+                operationId, sourceId, stableEventId, transactionFingerprint
+            ),
+            windowDuplicateMatches = windowMatches
+        )
+    }
+
+    private fun scaleFactor(scale: Int): Double {
+        var factor = 1.0
+        repeat(scale) { factor *= 10.0 }
+        return factor
+    }
 
     suspend fun recordGateDecision(
         claim: SmsOperationClaim,
@@ -607,6 +745,27 @@ class SmsProcessingStore @Inject constructor(
         }
         if (database.transactionDao().getBySourceEvent(source.id, operation.stableEventId) != null) {
             throw SmsAutomaticPersistenceConflict("Source event already owns a transaction")
+        }
+        val includeLegacy = if (
+            input.primaryCurrency == null || currency.equals(input.primaryCurrency, ignoreCase = true)
+        ) 1 else 0
+        if (
+            database.transactionDao().findMatchingTransactionsInWindow(
+                accountId = input.accountId,
+                direction = input.direction,
+                minorUnits = input.amountMinorUnits,
+                currency = currency,
+                occurredAtEpochMs = input.occurredAtEpochMs,
+                windowMs = DUPLICATE_WINDOW_MS,
+                excludeSourceId = source.id,
+                excludeOperationId = operation.id,
+                includeLegacyNullCurrency = includeLegacy,
+                scaleFactor = scaleFactor(scale)
+            ).isNotEmpty()
+        ) {
+            throw SmsAutomaticDuplicateWindowConflict(
+                "Matching transaction found within duplicate window"
+            )
         }
 
         val transactionId = UUID.nameUUIDFromBytes(
@@ -691,13 +850,19 @@ class SmsProcessingStore @Inject constructor(
             SmsPersistenceDecisionEntity(
                 id = UUID.randomUUID().toString(),
                 operationId = operation.id,
-                result = "persist",
-                primaryReason = "persistence_eligible",
+                result = "eligible",
+                primaryReason = "persistence_all_gates_passed",
                 checksJson = input.checksJson,
                 accountResolutionJson = input.accountResolutionJson,
                 rolloutMode = "automatic",
                 createdAt = now
             )
+        )
+        dao.closeOpenReviewCasesForSource(
+            sourceId = operation.sourceId,
+            operationId = operation.id,
+            newState = "resolved_automatic",
+            now = now
         )
         beforeSettlement()
         val receiptJson = "{" +
@@ -724,7 +889,7 @@ class SmsProcessingStore @Inject constructor(
         val operation = requireOwned(claim, now)
         val existing = dao.getReviewCaseForOperation(operation.id)
             ?: operation.parentOperationId?.let { dao.getReviewCaseForOperation(it) }
-            ?: reusableV5Review(operation)
+            ?: reusableOpenReview(operation)
         val reviewCase = when {
             existing == null -> SmsReviewCaseEntity(
                 id = UUID.randomUUID().toString(),
@@ -748,7 +913,7 @@ class SmsProcessingStore @Inject constructor(
             ).also { check(dao.updateReviewCase(it) == 1) }
             else -> existing
         }
-        if (operation.contractReleaseId in CONSOLIDATED_RELEASE_IDS &&
+        if (operation.contractReleaseId == UNIFIED_RELEASE_ID &&
             reviewCase.currentOperationId == operation.id) {
             val evidence = v2Evidence ?: SmsReviewV2Evidence(
                 furthestStage = stageForState(operation.state),
@@ -792,8 +957,9 @@ class SmsProcessingStore @Inject constructor(
         val operation = requireOwned(claim, now)
         val source = dao.getSource(operation.sourceId)
             ?: throw SmsProcessingStoreException("Admitted SMS source not found")
-        val existingBodySha256 = source.sourceAlternateFingerprint
-            ?.takeIf { source.rawMessage.isEmpty() && it.startsWith("{") }
+        val existingBodySha256 = (source.tombstoneMetadataJson
+            ?: source.sourceAlternateFingerprint?.takeIf { it.startsWith("{") })
+            ?.takeIf { source.rawMessage.isEmpty() }
             ?.let { raw -> runCatching { JSONObject(raw).optString("body_sha256") }.getOrNull() }
             ?.takeIf { it.matches(SHA256_REGEX) }
         val bodyDigest = existingBodySha256 ?: sha256(source.rawMessage)
@@ -812,6 +978,16 @@ class SmsProcessingStore @Inject constructor(
         ) {
             "SMS source deletion epoch changed before terminal discard"
         }
+        dao.scrubAnalysesForSource(operation.sourceId)
+        dao.scrubSelectorAttemptsForSource(operation.sourceId)
+        dao.scrubPriorReconstructedResultsForSource(operation.sourceId, operation.id)
+        dao.scrubReviewExtensionsForSource(operation.sourceId)
+        dao.closeOpenReviewCasesForSource(
+            sourceId = operation.sourceId,
+            operationId = operation.id,
+            newState = "discarded",
+            now = now
+        )
         val receipt = JSONObject()
             .put("reason", reason)
             .put("retention_state", retentionState)
@@ -873,7 +1049,7 @@ class SmsProcessingStore @Inject constructor(
     ): String {
         val existing = dao.getReviewCaseForOperation(operation.id)
             ?: operation.parentOperationId?.let { dao.getReviewCaseForOperation(it) }
-            ?: reusableV5Review(operation)
+            ?: reusableOpenReview(operation)
         if (existing != null) {
             if (!shouldPromoteReview(existing, operation)) return existing.id
             val updated = existing.copy(
@@ -884,7 +1060,7 @@ class SmsProcessingStore @Inject constructor(
                 updatedAt = now
             )
             check(dao.updateReviewCase(updated) == 1)
-            retainEmptyV2ExtensionIfNeeded(updated.id, operation, now)
+            retainEmptyReviewExtensionIfNeeded(updated.id, operation, now)
             return updated.id
         }
         val review = SmsReviewCaseEntity(
@@ -900,14 +1076,14 @@ class SmsProcessingStore @Inject constructor(
             updatedAt = now
         )
         check(dao.insertReviewCase(review) != -1L)
-        retainEmptyV2ExtensionIfNeeded(review.id, operation, now)
+        retainEmptyReviewExtensionIfNeeded(review.id, operation, now)
         return review.id
     }
 
-    private suspend fun reusableV5Review(
+    private suspend fun reusableOpenReview(
         operation: SmsProcessingOperationEntity
-    ): SmsReviewCaseEntity? = if (operation.contractReleaseId in CONSOLIDATED_RELEASE_IDS) {
-        dao.getUneditedOpenV5ReviewCaseForSource(operation.sourceId)
+    ): SmsReviewCaseEntity? = if (operation.contractReleaseId == UNIFIED_RELEASE_ID) {
+        dao.getUneditedOpenReviewCaseForSource(operation.sourceId)
     } else {
         null
     }
@@ -930,12 +1106,12 @@ class SmsProcessingStore @Inject constructor(
         return jsonArray((ids + stableEventId).distinct().sorted())
     }
 
-    private suspend fun retainEmptyV2ExtensionIfNeeded(
+    private suspend fun retainEmptyReviewExtensionIfNeeded(
         reviewCaseId: String,
         operation: SmsProcessingOperationEntity,
         now: Long
     ) {
-        if (operation.contractReleaseId !in CONSOLIDATED_RELEASE_IDS) return
+        if (operation.contractReleaseId != UNIFIED_RELEASE_ID) return
         dao.upsertReviewCaseV2Extension(
             SmsReviewCaseV2ExtensionEntity(
                 reviewCaseId = reviewCaseId,
@@ -980,16 +1156,18 @@ class SmsProcessingStore @Inject constructor(
         const val RETENTION_TERMINALLY_DISCARDED = "terminally_discarded"
         const val RETENTION_TOMBSTONED_EXCLUDED = "tombstoned_excluded"
         const val RETENTION_TOMBSTONED_NONE = "tombstoned_none"
+        const val RETENTION_TOMBSTONED_REJECTED = "tombstoned_rejected"
+        const val DISPOSITION_PROCESS = "process"
+        const val DISPOSITION_ALREADY_SAVED = "already_saved"
+        const val DISPOSITION_TOMBSTONED = "tombstoned"
+        const val DISPOSITION_OPEN_REVIEW = "open_review"
         val TOMBSTONE_RETENTION_STATES = setOf(
             RETENTION_TERMINALLY_DISCARDED,
             RETENTION_TOMBSTONED_EXCLUDED,
-            RETENTION_TOMBSTONED_NONE
+            RETENTION_TOMBSTONED_NONE,
+            RETENTION_TOMBSTONED_REJECTED
         )
-        private val CONSOLIDATED_RELEASE_IDS = setOf(
-            "native-integration-v5",
-            "native-integration-v6",
-            "pocketfinancer.sms-pipeline/1"
-        )
+        private const val UNIFIED_RELEASE_ID = "pocketfinancer.sms-pipeline/1"
         private val SHA256_REGEX = Regex("[0-9a-f]{64}")
         private val TRACE_STAGES = setOf(
             "admission",

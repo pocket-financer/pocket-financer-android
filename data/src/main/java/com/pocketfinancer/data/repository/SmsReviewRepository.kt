@@ -17,19 +17,21 @@ import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
 import com.pocketfinancer.data.db.entity.SmsProcessingTraceEventEntity
 import com.pocketfinancer.data.db.entity.SmsReconstructedResultEntity
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.math.BigDecimal
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.flow.Flow
 
 enum class SmsReviewAction(val wireValue: String) {
     CONFIRM("confirm"),
     CORRECT("correct"),
     REJECT("reject"),
-    RESOLVE_MULTIPLE_EVENTS("resolve_multiple_events"),
     SAVE_DRAFT("save_draft"),
     RETRY("retry")
 }
@@ -66,6 +68,28 @@ data class SmsReviewReceipt(
     val replayed: Boolean
 )
 
+data class DuplicateWindowTransactionSummary(
+    val transactionId: String,
+    val merchant: String,
+    val direction: String,
+    val amountMinorUnits: Long?,
+    val currencyCode: String?,
+    val accountId: String,
+    val accountLabel: String?,
+    val occurredAtEpochMs: Long,
+    val legacyAmount: Double = 0.0
+)
+
+data class SmsReviewInboxItem(
+    val reviewCase: SmsReviewCaseEntity,
+    val sender: String,
+    val receiptTimestampEpochMs: Long,
+    val direction: String? = null,
+    val amountMinorUnits: Long? = null,
+    val currency: String? = null,
+    val counterparty: String? = null
+)
+
 data class SmsReviewDetails(
     val reviewCase: SmsReviewCaseEntity,
     val source: AdmittedSmsSourceEntity,
@@ -79,7 +103,9 @@ data class SmsReviewDetails(
     val draftProposal: SmsReviewProposal?,
     val draftCorrections: List<SmsFieldCorrection>,
     val retainedEvidence: SmsReviewRetainedEvidence?,
-    val windowDuplicateMatchCount: Int = 0
+    val windowDuplicateMatchCount: Int = 0,
+    val duplicateMatches: List<DuplicateWindowTransactionSummary> = emptyList(),
+    val matchingAccountIds: List<String> = emptyList()
 )
 
 @Singleton
@@ -92,15 +118,37 @@ class SmsReviewRepository @Inject constructor(
 ) {
     suspend fun openCases(): List<SmsReviewCaseEntity> = dao.getOpenReviewCases()
 
-    fun observeOpenReviewCount(): Flow<Int> = dao.observeOpenReviewCount()
-
     fun observeOpenCases(): Flow<List<SmsReviewCaseEntity>> = dao.observeOpenReviewCases()
+
+    fun observeOpenCaseCount(): Flow<Int> = dao.observeOpenReviewCaseCount()
+
+    fun observeOpenReviewCount(): Flow<Int> = dao.observeOpenReviewCaseCount()
 
     suspend fun activeOperations(): List<SmsProcessingOperationEntity> = dao.getActiveOperations()
 
     fun observeActiveOperations(): Flow<List<SmsProcessingOperationEntity>> =
         dao.observeActiveOperations()
 
+    fun observeOpenInboxItems(): Flow<List<SmsReviewInboxItem>> =
+        dao.observeOpenReviewCases().map { cases -> buildInboxItems(cases) }
+
+    suspend fun openInboxItems(): List<SmsReviewInboxItem> =
+        buildInboxItems(dao.getOpenReviewCases())
+
+    suspend fun matchingAccountIds(accountReference: String): List<String> {
+        val normalized = SmsReviewGrounding.normalizeAccount(accountReference)
+        if (normalized.isBlank()) return emptyList()
+        val aliasKey = aliasKeyFor(normalized)
+        val aliasHash = SmsProcessingStore.sha256(aliasKey)
+        val aliasMatchedIds = revisionDao.findConfirmedAliases(
+            aliasHash,
+            GroundedAccountResolver.MATCHING_SCOPE
+        ).mapNotNull { accountDao.getById(it.accountId)?.id }
+        val nameMatchedIds = accountDao.getAllOnce()
+            .filter { SmsReviewGrounding.normalizeAccount(it.name) == normalized }
+            .map { it.id }
+        return (aliasMatchedIds + nameMatchedIds).distinct().sorted()
+    }
     suspend fun details(reviewCaseId: String): SmsReviewDetails {
         val review = dao.getReviewCase(reviewCaseId)
             ?: throw SmsProcessingStoreException("Review case not found")
@@ -128,36 +176,52 @@ class SmsReviewRepository @Inject constructor(
                 )
             }.getOrNull()
         }
-        val windowDuplicateMatchCount = proposal?.resolvedAccountId?.let { accountId ->
-            transactionDao.countMatchingTransactionsInWindow(
+        val accounts = accountDao.getAllOnce()
+        val retained = SmsReviewGrounding.retainedEvidence(
+            extension,
+            operation.configurationJson,
+            source.rawMessage
+        )
+        val primaryCurrency = retained?.primaryCurrency
+            ?: runCatching {
+                JSONObject(operation.configurationJson)
+                    .optJSONObject("currency_context")
+                    ?.optString("primary_currency")
+                    ?.takeIf(String::isNotBlank)
+            }.getOrNull()
+        val duplicateMatches = proposal?.resolvedAccountId?.let { accountId ->
+            matchingDuplicatesInWindow(
                 accountId = accountId,
                 direction = proposal.direction,
                 minorUnits = proposal.amountMinorUnits,
                 currency = proposal.currency,
                 occurredAtEpochMs = proposal.receiptTimestampEpochMs,
-                windowMs = DUPLICATE_WINDOW_MS,
                 excludeSourceId = source.id,
-                excludeOperationId = operation.id
+                excludeOperationId = operation.id,
+                accountsById = accounts.associateBy { it.id },
+                primaryCurrency = primaryCurrency
             )
-        } ?: 0
+        }.orEmpty()
+        val accountRef = proposal?.accountReference
+            ?: retained?.slmFields?.get("account")?.sourceSpan?.text
+            ?: retained?.analyzerSuggestions?.firstOrNull { it.kind == "account" }?.sourceSpan?.text
+        val matchingAccounts = accountRef?.let { matchingAccountIds(it) }.orEmpty()
         return SmsReviewDetails(
-            review,
-            source,
-            operation,
-            dao.getTrace(operation.id),
-            reconstructed,
-            dao.getPersistenceDecision(operation.id),
-            dao.getFeedbackHistory(review.id),
-            accountDao.getAllOnce(),
-            proposal,
-            draftProposal,
-            draftCorrections,
-            SmsReviewGrounding.retainedEvidence(
-                extension,
-                operation.configurationJson,
-                source.rawMessage
-            ),
-            windowDuplicateMatchCount
+            reviewCase = review,
+            source = source,
+            operation = operation,
+            trace = dao.getTrace(operation.id),
+            reconstructedResult = reconstructed,
+            persistenceDecision = dao.getPersistenceDecision(operation.id),
+            feedback = dao.getFeedbackHistory(review.id),
+            accounts = accounts,
+            groundedProposal = proposal,
+            draftProposal = draftProposal,
+            draftCorrections = draftCorrections,
+            retainedEvidence = retained,
+            windowDuplicateMatchCount = duplicateMatches.size,
+            duplicateMatches = duplicateMatches,
+            matchingAccountIds = matchingAccounts
         )
     }
 
@@ -170,16 +234,84 @@ class SmsReviewRepository @Inject constructor(
         excludeSourceId: String? = null,
         excludeOperationId: String? = null,
         windowMs: Long = DUPLICATE_WINDOW_MS
-    ): Int = transactionDao.countMatchingTransactionsInWindow(
+    ): Int = matchingDuplicatesInWindow(
         accountId = accountId,
         direction = direction,
         minorUnits = minorUnits,
-        currency = currency.uppercase(java.util.Locale.ROOT),
+        currency = currency,
         occurredAtEpochMs = occurredAtEpochMs,
-        windowMs = windowMs,
         excludeSourceId = excludeSourceId,
-        excludeOperationId = excludeOperationId
+        excludeOperationId = excludeOperationId,
+        windowMs = windowMs
+    ).size
+
+    suspend fun matchingDuplicatesInWindow(
+        accountId: String,
+        direction: String,
+        minorUnits: Long,
+        currency: String,
+        occurredAtEpochMs: Long,
+        excludeSourceId: String? = null,
+        excludeOperationId: String? = null,
+        windowMs: Long = DUPLICATE_WINDOW_MS,
+        primaryCurrency: String? = null
+    ): List<DuplicateWindowTransactionSummary> = matchingDuplicatesInWindow(
+        accountId = accountId,
+        direction = direction,
+        minorUnits = minorUnits,
+        currency = currency,
+        occurredAtEpochMs = occurredAtEpochMs,
+        excludeSourceId = excludeSourceId,
+        excludeOperationId = excludeOperationId,
+        windowMs = windowMs,
+        accountsById = accountDao.getAllOnce().associateBy { it.id },
+        primaryCurrency = primaryCurrency
     )
+
+    private suspend fun matchingDuplicatesInWindow(
+        accountId: String,
+        direction: String,
+        minorUnits: Long,
+        currency: String,
+        occurredAtEpochMs: Long,
+        excludeSourceId: String?,
+        excludeOperationId: String?,
+        windowMs: Long = DUPLICATE_WINDOW_MS,
+        accountsById: Map<String, AccountEntity>,
+        primaryCurrency: String? = null
+    ): List<DuplicateWindowTransactionSummary> {
+        val normalizedCurrency = currency.uppercase(Locale.ROOT)
+        val scale = CurrencyScaleRegistry.scale(normalizedCurrency) ?: return emptyList()
+        val includeLegacy = if (
+            primaryCurrency == null || normalizedCurrency.equals(primaryCurrency, ignoreCase = true)
+        ) 1 else 0
+        var scaleFactor = 1.0
+        repeat(scale) { scaleFactor *= 10.0 }
+        return transactionDao.findMatchingTransactionsInWindow(
+            accountId = accountId,
+            direction = direction,
+            minorUnits = minorUnits,
+            currency = normalizedCurrency,
+            occurredAtEpochMs = occurredAtEpochMs,
+            windowMs = windowMs,
+            excludeSourceId = excludeSourceId,
+            excludeOperationId = excludeOperationId,
+            includeLegacyNullCurrency = includeLegacy,
+            scaleFactor = scaleFactor
+        ).map { tx ->
+            DuplicateWindowTransactionSummary(
+                transactionId = tx.id,
+                merchant = tx.merchant,
+                direction = tx.type,
+                amountMinorUnits = tx.exactMinorUnits,
+                currencyCode = tx.currencyCode,
+                accountId = tx.accountId,
+                accountLabel = accountsById[tx.accountId]?.name,
+                occurredAtEpochMs = tx.date,
+                legacyAmount = tx.amount
+            )
+        }
+    }
 
     suspend fun resolve(command: SmsReviewCommand, now: Long): SmsReviewReceipt =
         database.withTransaction {
@@ -202,11 +334,12 @@ class SmsReviewRepository @Inject constructor(
         val resultingRevision = command.expectedRevision + 1
         val previousHash = dao.getLatestFeedback(command.reviewCaseId)?.eventHash
         val correctionsJson = correctionsJson(command.corrections)
-        val transactionRevisionId = if (
-            command.action == SmsReviewAction.CONFIRM || command.action == SmsReviewAction.CORRECT
-        ) {
+        val transactionRevisionId = if (command.action == SmsReviewAction.CORRECT) {
             projectReview(review.currentOperationId, command, now)
         } else {
+            if (command.action == SmsReviewAction.CONFIRM) {
+                throw IllegalArgumentException("Automatic-policy review requires an explicit confirmed projection")
+            }
             null
         }
         val eventHash = SmsProcessingStore.sha256(
@@ -240,8 +373,7 @@ class SmsReviewRepository @Inject constructor(
             createdAt = now
         )
         val state = when (command.action) {
-            SmsReviewAction.CONFIRM,
-            SmsReviewAction.RESOLVE_MULTIPLE_EVENTS -> "confirmed"
+            SmsReviewAction.CONFIRM -> "confirmed"
             SmsReviewAction.CORRECT -> "corrected"
             SmsReviewAction.REJECT -> "rejected"
             SmsReviewAction.SAVE_DRAFT -> "draft"
@@ -256,6 +388,9 @@ class SmsReviewRepository @Inject constructor(
             null
         }
         check(dao.insertFeedbackAndAdvanceReview(event, state, draft, now))
+        if (command.action == SmsReviewAction.REJECT) {
+            eraseRejectedSourceEvidence(review.sourceId, now)
+        }
         SmsReviewReceipt(
             command.actionId,
             command.reviewCaseId,
@@ -263,6 +398,103 @@ class SmsReviewRepository @Inject constructor(
             replayed = false
         )
     }
+
+    private suspend fun eraseRejectedSourceEvidence(sourceId: String, now: Long) {
+        val source = dao.getSource(sourceId)
+        if (source != null && transactionDao.getAllBySource(sourceId).isEmpty()) {
+            val bodyDigest = (source.tombstoneMetadataJson
+                ?: source.sourceAlternateFingerprint?.takeIf { it.startsWith("{") })
+                ?.takeIf { source.rawMessage.isEmpty() }
+                ?.let { raw -> runCatching { JSONObject(raw).optString("body_sha256") }.getOrNull() }
+                ?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                ?: SmsProcessingStore.sha256(source.rawMessage)
+            val tombstoneMetadata = JSONObject()
+                .put("body_sha256", bodyDigest)
+                .put("reason", "review_rejected")
+                .put("tombstoned_at_epoch_ms", now)
+                .toString()
+            check(
+                dao.tombstoneSource(
+                    sourceId = sourceId,
+                    expectedDeletionEpoch = source.deletionEpoch,
+                    retentionState = SmsProcessingStore.RETENTION_TOMBSTONED_REJECTED,
+                    tombstoneMetadata = tombstoneMetadata
+                ) == 1
+            ) { "SMS source deletion epoch changed before review reject erasure" }
+        }
+        dao.scrubAnalysesForSource(sourceId)
+        dao.scrubSelectorAttemptsForSource(sourceId)
+        dao.scrubReconstructedResultsForSource(sourceId)
+        dao.scrubReviewExtensionsForSource(sourceId)
+        dao.scrubReviewDraftsForSource(sourceId)
+    }
+
+    private suspend fun buildInboxItems(
+        cases: List<SmsReviewCaseEntity>
+    ): List<SmsReviewInboxItem> = cases.map { review ->
+        val source = dao.getSource(review.sourceId)
+        val operation = dao.getOperation(review.currentOperationId)
+        val reconstructed = dao.getReconstructedResult(review.currentOperationId)
+        val extension = dao.getReviewCaseV2Extension(review.id)
+        val config = operation?.configurationJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val receiptTime = config?.optJSONObject("received_timestamp")
+            ?.opt("epoch_ms")?.exactLongOrNull()
+            ?: source?.sourceTimestamp
+            ?: review.updatedAt
+        val semantic = reconstructed?.semanticResultJson
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?.optJSONObject("semantic_result")
+        var direction = semantic?.optNullableString("direction")
+        var amountMinorUnits = semantic?.optJSONObject("money")?.opt("minor_units")?.exactLongOrNull()
+        var currency = semantic?.optJSONObject("money")?.optNullableString("currency")
+        var counterparty = semantic?.optNullableString("counterparty")
+        if (semantic == null && extension != null) {
+            val fields = runCatching { JSONArray(extension.fieldEvidenceJson) }.getOrNull()
+            if (fields != null) {
+                repeat(fields.length()) { idx ->
+                    val item = fields.optJSONObject(idx) ?: return@repeat
+                    if (item.optString("origin") != "slm") return@repeat
+                    if (item.optString("validation_state") != "valid") return@repeat
+                    when (item.optString("field")) {
+                        "amount" -> {
+                            val v = item.optJSONObject("normalized_value")
+                            if (amountMinorUnits == null) {
+                                amountMinorUnits = v?.opt("minor_units")?.exactLongOrNull()
+                            }
+                            if (currency == null) {
+                                currency = v?.optNullableString("currency")
+                            }
+                        }
+                        "direction" -> if (direction == null) {
+                            direction = item.optNullableString("normalized_value")
+                        }
+                        "counterparty" -> if (counterparty == null) {
+                            counterparty = item.optNullableString("normalized_value")
+                        }
+                    }
+                }
+            }
+        }
+        SmsReviewInboxItem(
+            reviewCase = review,
+            sender = source?.sender.orEmpty(),
+            receiptTimestampEpochMs = receiptTime,
+            direction = direction,
+            amountMinorUnits = amountMinorUnits,
+            currency = currency,
+            counterparty = counterparty
+        )
+    }
+
+    private fun JSONObject.optNullableString(key: String): String? =
+        if (!has(key) || isNull(key)) null else optString(key).takeIf(String::isNotBlank)
+
+    private fun aliasKeyFor(normalizedAccountReference: String): String =
+        if ('@' in normalizedAccountReference) {
+            "vpa:$normalizedAccountReference"
+        } else {
+            "suffix:$normalizedAccountReference"
+        }
 
     private suspend fun projectReview(
         operationId: String,
@@ -273,326 +505,6 @@ class SmsReviewRepository @Inject constructor(
             ?: throw SmsProcessingStoreException("Processing operation not found")
         val source = dao.getSource(operation.sourceId)
             ?: throw SmsProcessingStoreException("Admitted SMS source not found")
-        if (operation.contractReleaseId == "native-integration-v4") {
-            return projectV4Review(operation, source, command, now)
-        }
-        if (
-            operation.contractReleaseId in setOf(
-                "native-integration-v5",
-                "native-integration-v6",
-                "pocketfinancer.sms-pipeline/1"
-            )
-        ) {
-            return projectV5Review(operation, source, command, now)
-        }
-        val result = dao.getReconstructedResult(operationId)?.semanticResultJson
-            ?.let(::JSONObject)
-            ?: run {
-                check(command.action == SmsReviewAction.CORRECT) { "Grounded proposal is unavailable" }
-                val requiredFields = setOf("amount_minor_units", "currency", "direction",
-                    "counterparty", "account_id", "occurred_at_epoch_ms")
-                require(command.corrections.map { it.field }.toSet() == requiredFields) {
-                    "A complete correction is required without a grounded proposal"
-                }
-                // This is a user projection only; never fabricate a reconstructed model result.
-                JSONObject()
-            }
-        var minorUnits = result.optLong("minor_units", 0)
-        var currency = result.optString("currency", "").uppercase(java.util.Locale.ROOT)
-        var direction = result.optString("direction", "")
-        var merchant = if (result.isNull("counterparty_evidence")) {
-            "Unspecified counterparty"
-        } else {
-            result.optString("counterparty_evidence").ifBlank { "Unspecified counterparty" }
-        }
-        var occurredAt = result.optLong("occurred_at_epoch_ms", Long.MIN_VALUE)
-            .takeUnless { it == Long.MIN_VALUE }
-        var accountId = dao.getPersistenceDecision(operationId)?.accountResolutionJson
-            ?.let(::JSONObject)
-            ?.takeIf { it.optString("result") == "unique" }
-            ?.optString("account_id")
-            ?.takeIf(String::isNotBlank)
-        command.corrections.forEach { correction ->
-            val value = decodeScalar(correction.newValueJson)
-            when (correction.field) {
-                "amount_minor_units" -> minorUnits = value.exactLongOrNull()
-                    ?: throw IllegalArgumentException("Corrected amount must be an integer")
-                "currency" -> currency = (value as? String)?.uppercase()
-                    ?: throw IllegalArgumentException("Corrected currency must be text")
-                "direction" -> direction = value as? String
-                    ?: throw IllegalArgumentException("Corrected direction must be text")
-                "counterparty" -> merchant = (value as? String)?.trim().orEmpty()
-                "account_id" -> accountId = value as? String
-                "occurred_at_epoch_ms" -> occurredAt = value.exactLongOrNull()
-                else -> throw IllegalArgumentException("Unsupported correction field")
-            }
-        }
-        val scale = CurrencyScaleRegistry.scale(currency)
-            ?: throw IllegalArgumentException("Unsupported corrected currency")
-        require(minorUnits > 0 && direction in setOf("debit", "credit"))
-        require(merchant.isNotBlank())
-        val resolvedOccurredAt = occurredAt
-            ?: throw IllegalArgumentException("A transaction time must be selected")
-        val resolvedAccountId = accountId?.takeIf(String::isNotBlank)
-            ?: throw IllegalArgumentException("An owned account must be selected")
-        check(accountDao.getById(resolvedAccountId) != null) { "Selected account does not exist" }
-
-        val transactionId = transactionDao.getBySourceEvent(source.id, operation.stableEventId)?.id
-            ?: UUID.nameUUIDFromBytes(
-                "${source.id}|${operation.stableEventId}".toByteArray(Charsets.UTF_8)
-            ).toString()
-        val history = revisionDao.getHistory(transactionId)
-        val previous = history.firstOrNull { it.isCurrentProjection }
-        val revisionId = UUID.randomUUID().toString()
-        val revisionNumber = (history.maxOfOrNull { it.revision } ?: -1) + 1
-        val compatibleAmount = BigDecimal.valueOf(minorUnits)
-            .movePointLeft(scale)
-            .toDouble()
-        val existing = transactionDao.getById(transactionId)
-        val projection = TransactionEntity(
-            id = transactionId,
-            amount = compatibleAmount,
-            merchant = merchant,
-            date = resolvedOccurredAt,
-            type = direction,
-            accountId = resolvedAccountId,
-            rawMessage = source.rawMessage,
-            sender = source.sender,
-            isEdited = command.action == SmsReviewAction.CORRECT,
-            createdAt = existing?.createdAt ?: now,
-            updatedAt = now,
-            slmModelName = "grounded-candidate-selector",
-            sourceConnector = source.sourceConnector,
-            sourceProviderMessageId = source.sourceProviderMessageId,
-            sourceMessageId = source.sourceMessageId,
-            sourceFingerprint = source.sourceFingerprint,
-            sourceAlternateFingerprint = source.sourceAlternateFingerprint,
-            sourceId = source.id,
-            sourceEventId = operation.stableEventId,
-            exactMinorUnits = minorUnits,
-            currencyCode = currency,
-            currencyScale = scale,
-            currencyProvenance = if (command.corrections.any { it.field == "currency" }) {
-                "user_supplied"
-            } else result.optString("currency_provenance", "unknown"),
-            timestampProvenance = if (command.corrections.any { it.field == "occurred_at_epoch_ms" }) {
-                "user_corrected_time"
-            } else result.optString("timestamp_provenance", "unknown"),
-            currentRevisionId = revisionId,
-            projectionState = "current",
-            legacyPrecisionStatus = "exact_minor_units"
-        )
-        if (existing == null) {
-            check(transactionDao.insert(projection) != -1L) { "Transaction projection conflict" }
-        } else {
-            check(transactionDao.update(projection) == 1) { "Transaction projection disappeared" }
-        }
-        revisionDao.clearCurrentProjection(transactionId)
-        revisionDao.insertRevision(
-            TransactionRevisionEntity(
-                id = revisionId,
-                transactionId = transactionId,
-                sourceId = source.id,
-                stableEventId = operation.stableEventId,
-                revision = revisionNumber,
-                previousRevisionId = previous?.id,
-                operationId = operation.id,
-                feedbackActionId = command.actionId,
-                exactMinorUnits = minorUnits,
-                currencyCode = currency,
-                currencyScale = scale,
-                direction = direction,
-                merchant = merchant,
-                accountId = resolvedAccountId,
-                occurredAt = resolvedOccurredAt,
-                provenance = if (command.action == SmsReviewAction.CONFIRM) {
-                    "user_confirmed_grounded_proposal"
-                } else {
-                    "user_corrected_projection"
-                },
-                isCurrentProjection = true,
-                createdAt = now
-            )
-        )
-        return revisionId
-    }
-
-    private suspend fun projectV4Review(
-        operation: SmsProcessingOperationEntity,
-        source: AdmittedSmsSourceEntity,
-        command: SmsReviewCommand,
-        now: Long
-    ): String {
-        val configuration = JSONObject(operation.configurationJson)
-        check(configuration.optString("config_hash") == operation.configurationHash) {
-            "Stored configuration hash changed"
-        }
-        val payload = JSONObject(operation.configurationJson).apply { remove("config_hash") }
-        check(SmsProcessingStore.sha256(canonicalJson(payload)) == operation.configurationHash) {
-            "Stored configuration payload changed"
-        }
-        check(configuration.optString("contract") == "pocketfinancer.processing-config/4")
-        check(configuration.getJSONObject("contract_release").optString("release_id") == "native-integration-v4")
-        check(configuration.getJSONObject("persistence_policy").optString("rollout_mode") == "review_only")
-        val extractor = configuration.getJSONObject("extractor")
-        check(extractor.optString("model_identity_kind") == "file_sha256")
-        check(extractor.optString("model_file_sha256").matches(Regex("[0-9a-f]{64}")))
-        check(configuration.optString("source_ref_hash") == SmsProcessingStore.sha256(source.id)) {
-            "Stored source reference changed"
-        }
-        val analysis = requireNotNull(dao.getAnalysis(operation.id)) {
-            "Stored analysis is unavailable"
-        }
-        check(analysis.configurationHash == operation.configurationHash) {
-            "Analysis configuration changed after extraction"
-        }
-        check(analysis.sourceHash == SmsProcessingStore.sha256(source.rawMessage)) {
-            "SMS source changed after extraction"
-        }
-        val resultEntity = dao.getReconstructedResult(operation.id)
-            ?: throw SmsProcessingStoreException("Grounded proposal is unavailable")
-        val base = SmsReviewGrounding.proposal(resultEntity.semanticResultJson, source.rawMessage)
-            ?: throw SmsProcessingStoreException("Grounded proposal is invalid")
-        check(base.duplicateIdempotencyKey == source.id) {
-            "Duplicate assessment source identity changed"
-        }
-        check(base.duplicateSourceEventKey == operation.stableEventId) {
-            "Duplicate assessment event identity changed"
-        }
-        check(base.duplicateStatus != "already_persisted") { "This source event was already saved" }
-        val allowed = setOf("amount", "direction", "account", "counterparty")
-        require(command.corrections.all { it.field in allowed })
-        require(command.corrections.map { it.field }.toSet().size == command.corrections.size)
-        val projection = SmsReviewGrounding.applyCorrections(
-            base,
-            source.rawMessage,
-            command.corrections
-        )
-
-        val normalizedAlias = if ('@' in projection.accountReference) {
-            "vpa:${projection.accountReference}"
-        } else {
-            "suffix:${projection.accountReference}"
-        }
-        val aliasHash = SmsProcessingStore.sha256(normalizedAlias)
-        val matchingAccounts = revisionDao.findConfirmedAliases(
-            aliasHash,
-            GroundedAccountResolver.MATCHING_SCOPE
-        ).mapNotNull { accountDao.getById(it.accountId) }.distinctBy { it.id }
-        check(matchingAccounts.size <= 1) { "Account reference is ambiguous" }
-        val account = matchingAccounts.singleOrNull() ?: run {
-            val display = if ('@' in projection.accountReference) {
-                "UPI account ${projection.accountReference}"
-            } else {
-                "Account ••${projection.accountReference.takeLast(4)}"
-            }
-            AccountEntity(
-                id = UUID.randomUUID().toString(),
-                name = display,
-                bank = source.sender.ifBlank { "Unknown Account" },
-                type = "sms-review",
-                createdAt = now,
-                updatedAt = now
-            ).also { created ->
-                accountDao.insert(created)
-                revisionDao.insertAccountAlias(
-                    AccountAliasEntity(
-                        id = UUID.randomUUID().toString(),
-                        accountId = created.id,
-                        normalizedAliasHash = aliasHash,
-                        aliasKind = if ('@' in projection.accountReference) "vpa" else "suffix",
-                        matchingScope = GroundedAccountResolver.MATCHING_SCOPE,
-                        confirmedByUser = true,
-                        createdAt = now
-                    )
-                )
-            }
-        }
-
-        check(transactionDao.getBySourceEvent(source.id, operation.stableEventId) == null) {
-            "This SMS event already has a transaction"
-        }
-        val fingerprint = SmsProcessingStore.sha256(
-            "${projection.amountMinorUnits}\u0000${projection.currency}\u0000" +
-                "${projection.direction}\u0000${account.id}\u0000${projection.receiptTimestampEpochMs}"
-        )
-        // Exact source/event duplicates are blocked above. A semantic fingerprint
-        // match remains visible in review and is resolved by this explicit action.
-        @Suppress("UNUSED_VARIABLE")
-        val matchingFingerprints = dao.countMatchingTransactionFingerprints(operation.id, fingerprint)
-
-        val transactionId = UUID.nameUUIDFromBytes(
-            "${source.id}|${operation.stableEventId}".toByteArray(Charsets.UTF_8)
-        ).toString()
-        val revisionId = UUID.randomUUID().toString()
-        val merchant = projection.counterparty ?: "Unspecified counterparty"
-        val scale = requireNotNull(CurrencyScaleRegistry.scale(projection.currency))
-        val transaction = TransactionEntity(
-            id = transactionId,
-            amount = BigDecimal.valueOf(projection.amountMinorUnits)
-                .movePointLeft(scale).toDouble(),
-            merchant = merchant,
-            date = projection.receiptTimestampEpochMs,
-            type = projection.direction,
-            accountId = account.id,
-            rawMessage = source.rawMessage,
-            sender = source.sender,
-            isEdited = command.corrections.isNotEmpty(),
-            createdAt = now,
-            updatedAt = now,
-            slmModelName = "direct-sms-extractor-v4",
-            sourceConnector = source.sourceConnector,
-            sourceProviderMessageId = source.sourceProviderMessageId,
-            sourceMessageId = source.sourceMessageId,
-            sourceFingerprint = source.sourceFingerprint,
-            sourceAlternateFingerprint = source.sourceAlternateFingerprint,
-            sourceId = source.id,
-            sourceEventId = operation.stableEventId,
-            exactMinorUnits = projection.amountMinorUnits,
-            currencyCode = projection.currency,
-            currencyScale = scale,
-            currencyProvenance = "review_source_span",
-            timestampProvenance = "${projection.receiptProvenance}_read_only",
-            currentRevisionId = revisionId,
-            projectionState = "current",
-            legacyPrecisionStatus = "exact_minor_units"
-        )
-        check(transactionDao.insert(transaction) != -1L) { "Transaction projection conflict" }
-        revisionDao.insertRevision(
-            TransactionRevisionEntity(
-                id = revisionId,
-                transactionId = transactionId,
-                sourceId = source.id,
-                stableEventId = operation.stableEventId,
-                revision = 0,
-                previousRevisionId = null,
-                operationId = operation.id,
-                feedbackActionId = command.actionId,
-                exactMinorUnits = projection.amountMinorUnits,
-                currencyCode = projection.currency,
-                currencyScale = scale,
-                direction = projection.direction,
-                merchant = merchant,
-                accountId = account.id,
-                occurredAt = projection.receiptTimestampEpochMs,
-                provenance = if (command.corrections.isEmpty()) {
-                    "user_confirmed_grounded_proposal"
-                } else {
-                    "user_confirmed_source_span_revision"
-                },
-                isCurrentProjection = true,
-                createdAt = now
-            )
-        )
-        return revisionId
-    }
-
-    private suspend fun projectV5Review(
-        operation: SmsProcessingOperationEntity,
-        source: AdmittedSmsSourceEntity,
-        command: SmsReviewCommand,
-        now: Long
-    ): String {
         require(command.action == SmsReviewAction.CORRECT) {
             "Automatic-policy review requires an explicit confirmed projection"
         }
@@ -607,12 +519,9 @@ class SmsReviewRepository @Inject constructor(
         val releaseId = configuration.getJSONObject("contract_release").optString("release_id")
         val contract = configuration.optString("contract")
         check(
-            (releaseId == "native-integration-v5" &&
-                contract == "pocketfinancer.processing-config/5") ||
-                (releaseId == "native-integration-v6" &&
-                    contract == "pocketfinancer.processing-config/6") ||
-                (releaseId == "pocketfinancer.sms-pipeline/1" &&
-                    contract == "pocketfinancer.sms-pipeline/1")
+            operation.contractReleaseId == "pocketfinancer.sms-pipeline/1" &&
+                releaseId == "pocketfinancer.sms-pipeline/1" &&
+                contract == "pocketfinancer.sms-pipeline/1"
         )
         check(configuration.getJSONObject("persistence_policy").optString("rollout_mode") == "automatic")
         check(configuration.optString("source_ref_hash") == SmsProcessingStore.sha256(source.id)) {
@@ -643,7 +552,7 @@ class SmsReviewRepository @Inject constructor(
         }
         val amountSpan = requireReviewSpan(amountCorrection, source.rawMessage)
         val amountValue = JSONObject(amountCorrection.newValueJson)
-        val currency = amountValue.getString("currency").uppercase(java.util.Locale.ROOT)
+        val currency = amountValue.getString("currency").uppercase(Locale.ROOT)
         val minorUnits = amountValue.get("minor_units").exactLongOrNull()
             ?: throw IllegalArgumentException("Amount must use exact minor units")
         require(SmsReviewGrounding.minorUnits(amountSpan.text, currency) == minorUnits)
@@ -663,7 +572,7 @@ class SmsReviewRepository @Inject constructor(
                     SmsFieldGroundingClassification.SUPPLIED_MANUAL_UNGROUNDED_VALUE
             ) { "Direction without source wording must be an explicit owner choice" }
         } else {
-            require(SmsReviewGrounding.directionFrom(directionSpan.text) == direction)
+            require(SmsReviewGrounding.directionGrounded(direction, directionSpan.text))
         }
 
         val accountCorrection = requireNotNull(corrections["account"]) {
@@ -674,7 +583,7 @@ class SmsReviewRepository @Inject constructor(
         val normalizedAccountReference = SmsReviewGrounding.normalizeAccount(accountSpan.text)
         require(normalizedAccountReference.isNotBlank())
         require(normalizedAccountReference == SmsReviewGrounding.normalizeAccount(accountReference))
-        val account = resolveOrCreateV5Account(
+        val account = resolveOrCreateAccount(
             selectedAccountCorrection = corrections["account_id"],
             accountReference = normalizedAccountReference,
             source = source,
@@ -766,12 +675,14 @@ class SmsReviewRepository @Inject constructor(
     }
 
     /** Resolves the SMS-selected account or creates and confirms one in this transaction. */
-    private suspend fun resolveOrCreateV5Account(
+    private suspend fun resolveOrCreateAccount(
         selectedAccountCorrection: SmsFieldCorrection?,
         accountReference: String,
         source: AdmittedSmsSourceEntity,
         now: Long
     ): AccountEntity {
+        val normalizedAlias = aliasKeyFor(accountReference)
+        val aliasHash = SmsProcessingStore.sha256(normalizedAlias)
         val selectedAccountId = selectedAccountCorrection?.let { correction ->
             require(correction.evidenceJson == null)
             require(
@@ -786,16 +697,29 @@ class SmsReviewRepository @Inject constructor(
             }
         }
         selectedAccountId?.let { accountId ->
-            return accountDao.getById(accountId)
+            val chosen = accountDao.getById(accountId)
                 ?: throw IllegalArgumentException("Selected account does not exist")
+            if (!revisionDao.hasConfirmedAlias(
+                    chosen.id,
+                    aliasHash,
+                    GroundedAccountResolver.MATCHING_SCOPE
+                )
+            ) {
+                revisionDao.insertAccountAlias(
+                    AccountAliasEntity(
+                        id = UUID.randomUUID().toString(),
+                        accountId = chosen.id,
+                        normalizedAliasHash = aliasHash,
+                        aliasKind = if ('@' in accountReference) "vpa" else "suffix",
+                        matchingScope = GroundedAccountResolver.MATCHING_SCOPE,
+                        confirmedByUser = true,
+                        createdAt = now
+                    )
+                )
+            }
+            return chosen
         }
 
-        val normalizedAlias = if ('@' in accountReference) {
-            "vpa:$accountReference"
-        } else {
-            "suffix:$accountReference"
-        }
-        val aliasHash = SmsProcessingStore.sha256(normalizedAlias)
         val aliasMatches = revisionDao.findConfirmedAliases(
             aliasHash,
             GroundedAccountResolver.MATCHING_SCOPE
@@ -900,8 +824,7 @@ class SmsReviewRepository @Inject constructor(
                 require(command.corrections.isNotEmpty())
                 require(command.retryConfiguration == null)
             }
-            SmsReviewAction.SAVE_DRAFT,
-            SmsReviewAction.RESOLVE_MULTIPLE_EVENTS -> require(command.retryConfiguration == null)
+            SmsReviewAction.SAVE_DRAFT -> require(command.retryConfiguration == null)
             SmsReviewAction.RETRY -> {
                 require(command.corrections.isEmpty())
                 require(command.retryConfiguration in setOf("original", "current"))

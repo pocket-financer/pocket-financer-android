@@ -226,4 +226,42 @@ interface TransactionDao {
         excludeSourceId: String?,
         excludeOperationId: String?
     ): Int
+
+    @Query(
+        """
+        SELECT tx.* FROM transactions AS tx
+        WHERE tx.accountId = :accountId
+          AND tx.type = :direction
+          AND (
+              (tx.exactMinorUnits = :minorUnits AND tx.currencyCode = :currency)
+              OR (
+                  :includeLegacyNullCurrency = 1
+                  AND tx.exactMinorUnits IS NULL
+                  AND tx.currencyCode IS NULL
+                  AND ABS(tx.amount * :scaleFactor - :minorUnits) < 0.5
+              )
+          )
+          AND ABS(tx.date - :occurredAtEpochMs) <= :windowMs
+          AND (:excludeSourceId IS NULL OR tx.sourceId IS NULL OR tx.sourceId != :excludeSourceId)
+          AND (:excludeOperationId IS NULL OR NOT EXISTS (
+              SELECT 1 FROM transaction_revisions AS rev
+              WHERE rev.transactionId = tx.id
+                AND rev.isCurrentProjection = 1
+                AND rev.operationId = :excludeOperationId
+          ))
+        ORDER BY tx.date DESC, tx.createdAt DESC, tx.id ASC
+        """
+    )
+    suspend fun findMatchingTransactionsInWindow(
+        accountId: String,
+        direction: String,
+        minorUnits: Long,
+        currency: String,
+        occurredAtEpochMs: Long,
+        windowMs: Long,
+        excludeSourceId: String?,
+        excludeOperationId: String?,
+        includeLegacyNullCurrency: Int = 1,
+        scaleFactor: Double = 100.0
+    ): List<TransactionEntity>
 }

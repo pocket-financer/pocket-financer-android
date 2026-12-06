@@ -49,6 +49,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,6 +103,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.inference.ModelDownloader
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
@@ -219,7 +222,7 @@ internal fun shouldShowBlockingSetupCard(state: HomeUiState): Boolean {
     if (state.historicalImportPreparingModel || state.historicalImportFinishing) return true
     if (state.upgradeRecommendation.isRunning) return true
     if (!setup.modelPrepared) return true
-    if (setup.retainedReviewCount > 0) return true
+    if (state.openReviewCount > 0) return true
     if (setup.recentProcessingNeedsAttention) return true
     if (
         manualRecentSyncAvailable(setup.status) &&
@@ -386,12 +389,17 @@ fun HomeScreen(
             // ── Blocking / Attention Conditions (ONLY when genuinely required) ──
             if (!state.primaryCurrencyConfirmed) {
                 item(key = "home-unconfirmed-currency-banner") {
-                    UnconfirmedPrimaryCurrencyBanner(
-                        onOpenSettings = { onNavigateToTab("settings") }
+                    PrimaryCurrencyConfirmationBanner(
+                        selectedCurrency = state.selectedUpgradeCurrency,
+                        pendingAlertCount = state.pendingAlertCount,
+                        errorMessage = state.primaryCurrencyError,
+                        onSelectCurrency = viewModel::selectUpgradePrimaryCurrency,
+                        onConfirm = viewModel::confirmUpgradePrimaryCurrency
                     )
                 }
             }
 
+            val effectiveOpenReviewCount = maxOf(openReviewCount, state.openReviewCount)
             if (shouldShowBlockingSetupCard(state)) {
                 item(key = "home-blocking-setup-card") {
                     SetupImportCard(
@@ -405,6 +413,7 @@ fun HomeScreen(
                         setupActionsEnabled =
                             !state.manualSmsOperationRunning &&
                                 !state.manualOperationStartPending,
+                        openReviewCount = effectiveOpenReviewCount,
                         onAction = onSetupAction,
                         onHowThisWorks = { showHowThisWorks = true }
                     )
@@ -467,10 +476,10 @@ fun HomeScreen(
             }
 
             // ── Compact Needs Review Strip (ONLY when openReviewCount > 0) ──
-            if (openReviewCount > 0) {
+            if (effectiveOpenReviewCount > 0) {
                 item(key = "home-needs-review-strip") {
                     HomeNeedsReviewStrip(
-                        openReviewCount = openReviewCount,
+                        openReviewCount = effectiveOpenReviewCount,
                         onClick = { onNavigateToTab("reviews") }
                     )
                 }
@@ -1011,47 +1020,92 @@ internal fun automaticTelemetryTargetIsCurrent(
     currentOwner.claimToken == requestedTarget.claimToken
 
 @Composable
-private fun UnconfirmedPrimaryCurrencyBanner(
-    onOpenSettings: () -> Unit,
+internal fun PrimaryCurrencyConfirmationBanner(
+    selectedCurrency: String,
+    pendingAlertCount: Int,
+    errorMessage: String? = null,
+    onSelectCurrency: (String) -> Unit,
+    onConfirm: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = PocketFinancerTheme.colors
+    var expanded by remember { mutableStateOf(false) }
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpenSettings),
+        modifier = modifier.fillMaxWidth(),
         color = colors.vermilionSoft.compositeOver(colors.surface),
-        shape = RoundedCornerShape(DirectionBRadii.row),
+        shape = RoundedCornerShape(DirectionBRadii.card),
         border = BorderStroke(DirectionBRadii.hairline, colors.vermilion.copy(alpha = 0.35f)),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "PRIMARY CURRENCY CONFIRMATION",
+                color = colors.vermilion,
+                style = AppTypography.eyebrowBold
+            )
+            Text(
+                text = "Confirm your primary currency",
+                color = colors.inkPrimary,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = if (pendingAlertCount > 0) {
+                    "$pendingAlertCount saved alert${if (pendingAlertCount == 1) "" else "s"} waiting. Confirm your main account currency to resume on-device alert processing."
+                } else {
+                    "Existing transactions stay safe. Confirm your main account currency so new alerts can process automatically."
+                },
+                color = colors.inkMuted,
+                style = MaterialTheme.typography.bodySmall
+            )
+            Box {
+                OutlinedButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(DirectionBRadii.row),
+                    border = BorderStroke(DirectionBRadii.hairline, colors.ruleStrong),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary)
+                ) {
+                    Text("Primary currency: $selectedCurrency")
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    containerColor = colors.surface
+                ) {
+                    ProcessingConfigurationRepository.SUPPORTED.sorted().forEach { code ->
+                        DropdownMenuItem(
+                            text = { Text(code, color = colors.inkPrimary) },
+                            onClick = {
+                                expanded = false
+                                onSelectCurrency(code)
+                            }
+                        )
+                    }
+                }
+            }
+            errorMessage?.let { message ->
                 Text(
-                    text = "PRIMARY CURRENCY UNCONFIRMED",
+                    text = message,
                     color = colors.vermilion,
-                    style = AppTypography.eyebrowBold
-                )
-                Text(
-                    text = "Confirm your primary currency in Settings before automatic extraction.",
-                    color = colors.inkPrimary,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Settings →",
-                color = colors.vermilion,
-                style = AppTypography.eyebrowBold,
-                maxLines = 1
-            )
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(DirectionBRadii.row),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.inkPrimary,
+                    contentColor = colors.canvas
+                )
+            ) {
+                Text("Confirm $selectedCurrency")
+            }
         }
     }
 }
@@ -1130,6 +1184,7 @@ private fun SetupImportCard(
     modelUpgradeRunning: Boolean,
     automaticProcessingEnabled: Boolean,
     setupActionsEnabled: Boolean,
+    openReviewCount: Int,
     downloadState: ModelDownloader.DownloadState,
     onAction: (SetupCardAction) -> Unit,
     onHowThisWorks: () -> Unit
@@ -1141,7 +1196,8 @@ private fun SetupImportCard(
         isCancelling = isCancelling,
         isFinishing = isFinishing,
         isPreparingModel = isPreparingModel,
-        modelUpgradeRunning = modelUpgradeRunning
+        modelUpgradeRunning = modelUpgradeRunning,
+        openReviewCount = openReviewCount
     )
     val isAlertTone = state.status in setOf(
         SetupImportStatus.PERMISSION_NEEDED,

@@ -104,7 +104,8 @@ class TransactionRepository @Inject constructor(
             sourceProviderMessageId = source.providerMessageId,
             sourceMessageId = source.messageId,
             sourceFingerprint = source.fallbackFingerprint,
-            sourceAlternateFingerprint = source.alternateFingerprint
+            sourceAlternateFingerprint = source.alternateFingerprint,
+            sourceEventId = "legacy"
         )
         return appDatabase.withTransaction {
             val existing = transactionDao.findBySource(

@@ -71,6 +71,7 @@ import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
 import com.pocketfinancer.data.model.Account
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.SmsReviewInboxItem
 import com.pocketfinancer.ui.home.CashFlowFormatters
 import com.pocketfinancer.ui.home.CashFlowHeatmapMath.resolvedCurrency
 import com.pocketfinancer.ui.home.HomeSyncState
@@ -78,6 +79,8 @@ import com.pocketfinancer.ui.home.collectSensitiveManualState
 import com.pocketfinancer.ui.review.GroundedEditorDraft
 import com.pocketfinancer.ui.review.GroundedEditorEngine
 import com.pocketfinancer.ui.review.UnifiedGroundedEditorSheet
+import com.pocketfinancer.ui.review.formatInboxItemAmount
+import com.pocketfinancer.ui.review.reviewReasonSummary
 import com.pocketfinancer.ui.smsprocessing.LiveEngineActiveSummary
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
 import com.pocketfinancer.ui.smsprocessing.TransactionsLiveEngineRow
@@ -127,7 +130,6 @@ fun TransactionsScreen(
             focusRequester.requestFocus()
         }
     }
-    LaunchedEffect(Unit) { viewModel.refreshNativeWork() }
     LaunchedEffect(jumpToDateIso) {
         if (jumpToDateIso != null) {
             isSearching = false
@@ -305,8 +307,22 @@ fun TransactionsScreen(
 
                 if (showPinnedReviews) {
                     item(key = "pinned-needs-review-card") {
-                        PinnedNeedsReviewCard(
-                            reviewCases = state.reviewCases,
+                        val inboxItems = state.reviewInboxItems.ifEmpty {
+                            state.reviewCases.map { review ->
+                                SmsReviewInboxItem(
+                                    reviewCase = review,
+                                    sender = "",
+                                    receiptTimestampEpochMs = review.updatedAt,
+                                    direction = null,
+                                    amountMinorUnits = null,
+                                    currency = null,
+                                    counterparty = null
+                                )
+                            }
+                        }
+                        PinnedNeedsReviewInboxCard(
+                            reviewInboxItems = inboxItems,
+                            primaryCurrency = state.primaryCurrency,
                             onOpenReview = onOpenReview,
                             modifier = Modifier.padding(
                                 start = 16.dp,
@@ -703,6 +719,31 @@ internal fun PinnedNeedsReviewCard(
     onOpenReview: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    PinnedNeedsReviewInboxCard(
+        reviewInboxItems = reviewCases.map { review ->
+            SmsReviewInboxItem(
+                reviewCase = review,
+                sender = "",
+                receiptTimestampEpochMs = review.updatedAt,
+                direction = null,
+                amountMinorUnits = null,
+                currency = null,
+                counterparty = null
+            )
+        },
+        primaryCurrency = "INR",
+        onOpenReview = onOpenReview,
+        modifier = modifier
+    )
+}
+
+@Composable
+internal fun PinnedNeedsReviewInboxCard(
+    reviewInboxItems: List<SmsReviewInboxItem>,
+    primaryCurrency: String = "INR",
+    onOpenReview: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val colors = PocketFinancerTheme.colors
     val headerBg = colors.vermilionSoft.compositeOver(colors.surface)
     Surface(
@@ -734,7 +775,7 @@ internal fun PinnedNeedsReviewCard(
                             .background(colors.vermilion, CircleShape)
                     )
                     Text(
-                        text = "NEEDS REVIEW (${reviewCases.size})",
+                        text = "NEEDS REVIEW (${reviewInboxItems.size})",
                         color = colors.vermilion,
                         style = AppTypography.eyebrowBold,
                         maxLines = 1
@@ -753,18 +794,13 @@ internal fun PinnedNeedsReviewCard(
                 color = colors.rule
             )
 
-            reviewCases.forEachIndexed { idx, review ->
-                val reason = review.reasonCodesJson
-                    .removePrefix("[")
-                    .removeSuffix("]")
-                    .replace("\"", "")
-                    .split(',')
-                    .map(String::trim)
-                    .filter(String::isNotBlank)
-                    .firstOrNull()
-                    ?.replace('_', ' ')
-                    ?.replaceFirstChar(Char::uppercase)
-                    ?: "Needs field grounding"
+            reviewInboxItems.forEachIndexed { idx, item ->
+                val review = item.reviewCase
+                val title = item.counterparty?.takeIf { it.isNotBlank() }
+                    ?: item.sender.takeIf { it.isNotBlank() }
+                    ?: "Saved alert · rev ${review.revision}"
+                val amountLabel = formatInboxItemAmount(item, primaryCurrency)
+                val reason = reviewReasonSummary(review.reasonCodesJson)
 
                 Row(
                     modifier = Modifier
@@ -780,7 +816,7 @@ internal fun PinnedNeedsReviewCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = "Saved alert · rev ${review.revision}",
+                            text = title,
                             color = colors.inkPrimary,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontWeight = FontWeight.SemiBold
@@ -798,7 +834,20 @@ internal fun PinnedNeedsReviewCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (amountLabel != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = amountLabel,
+                            color = if (item.direction == "credit") {
+                                colors.green
+                            } else {
+                                colors.inkPrimary
+                            },
+                            style = AppTypography.amountCompact,
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
                     Icon(
                         imageVector = Icons.Rounded.ChevronRight,
                         contentDescription = null,
@@ -806,7 +855,7 @@ internal fun PinnedNeedsReviewCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                if (idx < reviewCases.lastIndex) {
+                if (idx < reviewInboxItems.lastIndex) {
                     HorizontalDivider(
                         thickness = DirectionBRadii.hairline,
                         color = colors.rule

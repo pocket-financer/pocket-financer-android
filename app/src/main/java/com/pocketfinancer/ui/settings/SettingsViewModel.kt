@@ -15,7 +15,6 @@ import com.pocketfinancer.hardware.isPublishedModelArtifact
 import com.pocketfinancer.hardware.resolveActiveSlmTier
 import com.pocketfinancer.inference.DownloadOwner
 import com.pocketfinancer.inference.ModelDownloader
-import com.pocketfinancer.inference.SlmLease
 import com.pocketfinancer.inference.SlmModelSpec
 import com.pocketfinancer.inference.SlmModelStorage
 import com.pocketfinancer.inference.SlmPendingAction
@@ -24,12 +23,10 @@ import com.pocketfinancer.inference.SlmRuntimeOwner
 import com.pocketfinancer.inference.SlmRuntimePhase
 import com.pocketfinancer.inference.SlmRuntimeState
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
-import com.pocketfinancer.pipeline.PipelineService
 import com.pocketfinancer.pipeline.SlmProcessingPreferences
 import com.pocketfinancer.pipeline.SmsWorkAdmissionPause
 import com.pocketfinancer.pipeline.SmsWorkController
 import com.pocketfinancer.sms.SmsWorkScheduler
-import com.pocketfinancer.sms.SmsReader
 import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.SelectedModelResidency
 import com.pocketfinancer.SelectedModelMutationPause
@@ -99,14 +96,6 @@ data class SettingsUiState(
     val pendingRuntimeAction: String? = null,
     val flowBusy: Boolean = false,
     val resetRunning: Boolean = false,
-    val testRunning: Boolean = false,
-    val testProgress: String? = null,
-    val testResult: String? = null,
-    val testParsed: String? = null,
-    val testError: String? = null,
-    val filterLogs: List<String>? = null,
-    val sessionCacheLogs: List<String>? = null,
-    val slmPrompt: String? = null,
     val processIncomingSms: Boolean = AutomaticProcessingPreferences.DEFAULT_ENABLED,
     val automaticProcessingChangeRunning: Boolean = false,
     val automaticProcessingError: String? = null,
@@ -135,7 +124,6 @@ data class SettingsUiState(
         get() = selectedSlm != null &&
             downloadState.isComplete &&
             !loadingModel &&
-            !testRunning &&
             !resetRunning &&
             !flowBusy &&
             runtimePhase != SlmRuntimePhase.MAINTENANCE
@@ -143,24 +131,14 @@ data class SettingsUiState(
     val canUnloadModel: Boolean
         get() = modelPinnedByUser &&
             !loadingModel &&
-            !testRunning &&
             !resetRunning &&
             !flowBusy
-
-    val canRunTest: Boolean
-        get() = modelLoaded &&
-            !testRunning &&
-            !loadingModel &&
-            !resetRunning &&
-            !flowBusy &&
-            pendingRuntimeAction == null
 
     val canResetOnboarding: Boolean
         get() = !runtimeBusy &&
             !flowBusy &&
             !downloadState.isDownloading &&
             !loadingModel &&
-            !testRunning &&
             !resetRunning
 }
 
@@ -199,14 +177,12 @@ class SettingsViewModel @Inject constructor(
     private val permissionHealthReader: SettingsPermissionHealthReader,
     private val processingConfigurationRepository: ProcessingConfigurationRepository,
     private val smsWorkScheduler: SmsWorkScheduler,
-    private val pipelineService: PipelineService,
     private val appearancePreferences: AppearancePreferences,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
-    private var testJob: Job? = null
     private var modelActionJob: Job? = null
     private var downloadJob: Job? = null
     private var resetJob: Job? = null
@@ -395,7 +371,6 @@ class SettingsViewModel @Inject constructor(
         if (_state.value.runtimeBusy ||
             _state.value.modelLoaded ||
             _state.value.flowBusy ||
-            _state.value.testRunning ||
             _state.value.resetRunning
         ) {
             _state.value = _state.value.copy(
@@ -679,121 +654,6 @@ class SettingsViewModel @Inject constructor(
         _state.value = _state.value.copy(
             downloadState = normalizedDownloadState(_state.value.downloadState)
         )
-    }
-
-    fun runTestSms() {
-        if (testJob?.isActive == true) return
-        val spec = slmRuntime.state.value.loadedModel
-        if (spec == null || !_state.value.canRunTest) {
-            _state.value = _state.value.copy(testError = "Model not loaded or runtime is busy.")
-            return
-        }
-
-        testJob = viewModelScope.launch {
-            runTestSms(spec)
-        }
-    }
-
-    fun cancelTestSms() {
-        testJob?.cancel()
-    }
-
-    private suspend fun runTestSms(spec: SlmModelSpec) {
-        val sender = "AX-HDFCBK"
-        val body =
-            "HDFC Bank: Rs.500.00 credited to a/c XXXXXX0000 on 01-01-20 by " +
-                "a/c linked to VPA demouser000@examplebank (UPI Ref No 000000000000)."
-        val appFlowLease = appFlowCoordinator.tryEnter(SlmRuntimeOwner.SETTINGS_TEST)
-        if (appFlowLease == null) {
-            _state.value = _state.value.copy(
-                testRunning = false,
-                testProgress = null,
-                testError = "Test is paused while onboarding reset completes."
-            )
-            return
-        }
-        var lease: SlmLease? = null
-
-        _state.value = _state.value.copy(
-            testRunning = true,
-            testProgress = "Preparing deterministic analysis...",
-            testResult = null,
-            testParsed = null,
-            testError = null,
-            filterLogs = null,
-            sessionCacheLogs = null,
-            slmPrompt = null
-        )
-
-        try {
-            _state.value = _state.value.copy(
-                testProgress = "Running one Candidate Selector pass..."
-            )
-            val testLease = slmRuntime.acquire(SlmRuntimeOwner.SETTINGS_TEST, spec)
-            lease = testLease
-            val startedAt = System.currentTimeMillis()
-            val now = System.currentTimeMillis()
-            val result = pipelineService.processSingle(
-                sms = SmsReader.SmsMessage(
-                    address = sender,
-                    body = body,
-                    date = now,
-                    type = 1,
-                    providerMessageId = "synthetic-${java.util.UUID.randomUUID()}",
-                    sourceTimestamp = now
-                ),
-                lease = testLease,
-                trigger = "diagnostic"
-            )
-            val elapsedMs = System.currentTimeMillis() - startedAt
-            val summary = when (result) {
-                is PipelineService.ProcessingResult.Saved ->
-                    if (result.alreadyCommitted) {
-                        "Direct extraction completed. The synthetic transaction was already saved."
-                    } else {
-                        "Direct extraction completed and saved the synthetic transaction."
-                    }
-                is PipelineService.ProcessingResult.Skipped ->
-                    if (result.reason == PipelineService.SkipReason.RETAINED_FOR_REVIEW) {
-                        "Direct Candidate Selector completed. The synthetic result is saved for review."
-                    } else {
-                        "Deterministic analysis classified the synthetic message as not posted."
-                    }
-                PipelineService.ProcessingResult.AwaitingConfiguration ->
-                    "Confirm a primary currency before running this diagnostic."
-                PipelineService.ProcessingResult.Stopped -> "Diagnostic stopped."
-                is PipelineService.ProcessingResult.Failure -> result.message
-            }
-            _state.value = _state.value.copy(
-                testRunning = false,
-                testProgress = null,
-                testResult = "$summary\nElapsed: ${elapsedMs}ms",
-                testParsed = if (result is PipelineService.ProcessingResult.Saved) {
-                    "Open Transactions for the saved synthetic transaction."
-                } else {
-                    "Open Saved alert reviews for the durable Decision Trace."
-                },
-                testError = if (result is PipelineService.ProcessingResult.Failure) summary else null
-            )
-        } catch (cancelled: CancellationException) {
-            _state.value = _state.value.copy(
-                testRunning = false,
-                testProgress = null,
-                testError = "Test cancelled"
-            )
-        } catch (error: Exception) {
-            Log.e(TAG, "Test failed with exception", error)
-            _state.value = _state.value.copy(
-                testRunning = false,
-                testProgress = null,
-                testError = "Test failed: ${error.message}"
-            )
-        } finally {
-            withContext(NonCancellable) {
-                lease?.release()
-                appFlowLease.release()
-            }
-        }
     }
 
     fun toggleProcessIncomingSms() {
@@ -1174,9 +1034,6 @@ class SettingsViewModel @Inject constructor(
                 "Maintenance requested by ${action.owner.value}"
             null -> null
         }
-        val testIsQueued = _state.value.testRunning &&
-            runtime.leasesByOwner.containsKey(SlmRuntimeOwner.SETTINGS_TEST) &&
-            runtime.activeOperation?.owner != SlmRuntimeOwner.SETTINGS_TEST
         _state.value = _state.value.copy(
             modelLoaded = runtime.loadedModel != null,
             modelPath = runtime.loadedModel?.modelPath,
@@ -1189,11 +1046,6 @@ class SettingsViewModel @Inject constructor(
             runtimeLeaseCount = runtime.leaseCount,
             runtimeActiveOwner = runtime.activeOperation?.owner?.value,
             pendingRuntimeAction = pending,
-            testProgress = if (testIsQueued) {
-                "Queued behind ${runtime.activeOperation?.owner?.value ?: "another request"}"
-            } else {
-                _state.value.testProgress
-            },
             runtimeError = runtime.lastError
         )
     }

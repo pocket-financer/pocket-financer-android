@@ -182,6 +182,13 @@ fun mapLiveEngineStages(model: SmsTelemetryUiModel): List<LiveEngineStageRow> {
                     LiveEngineStageStatus.DONE
                 )
 
+                model.status == SmsTelemetryStatus.RETAINED_REVIEW -> listOf(
+                    LiveEngineStageStatus.DONE,
+                    LiveEngineStageStatus.DONE,
+                    LiveEngineStageStatus.DONE,
+                    LiveEngineStageStatus.DONE
+                )
+
                 settled.ledgerVerified -> listOf(
                     LiveEngineStageStatus.WAIT,
                     LiveEngineStageStatus.WAIT,
@@ -237,7 +244,11 @@ fun mapLiveEngineStages(model: SmsTelemetryUiModel): List<LiveEngineStageRow> {
         LiveEngineStageRow(
             index = 3,
             title = "4 · Encrypted Persistence",
-            description = "Room atomic commit & scrub",
+            description = if (model.status == SmsTelemetryStatus.RETAINED_REVIEW) {
+                "Saved for review"
+            } else {
+                "Room atomic commit & scrub"
+            },
             status = statuses[3]
         )
     )

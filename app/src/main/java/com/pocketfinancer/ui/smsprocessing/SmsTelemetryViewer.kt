@@ -593,18 +593,24 @@ private fun PipelineTimeline(
 
         val stage3Done = settledFacts.ledgerVerified ||
             (active && model.activeStageIndex > 3)
+        val stage3RetainedForReview = model.status == SmsTelemetryStatus.RETAINED_REVIEW
         val stage3Active = active && model.activeStageIndex == 3
         TimelineStage(
             title = "Stage 4: Encrypted Persistence",
             statusLabel = when {
                 stage3Done -> telemetrySettledPersistenceLabel(model.status)
                     ?: "Saved to encrypted ledger"
+                stage3RetainedForReview -> "Saved for review"
                 stage3Active -> "Writing…"
                 filtered || error -> "Not saved"
                 else -> "Pending"
             },
-            statusColor = stageColor(stage3Done, stage3Active, error),
-            icon = if (stage3Done) Icons.Rounded.SaveAlt else Icons.Rounded.Storage,
+            statusColor = stageColor(
+                done = stage3Done || stage3RetainedForReview,
+                active = stage3Active,
+                error = error
+            ),
+            icon = if (stage3Done || stage3RetainedForReview) Icons.Rounded.SaveAlt else Icons.Rounded.Storage,
             isExpanded = expandedStage == 3,
             onToggle = {
                 onExpandedStageChange(if (expandedStage == 3) null else 3)

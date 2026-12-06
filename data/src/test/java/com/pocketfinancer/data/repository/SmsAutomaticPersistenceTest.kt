@@ -6,11 +6,17 @@ import androidx.test.core.app.ApplicationProvider
 import com.pocketfinancer.data.db.AppDatabase
 import com.pocketfinancer.data.db.entity.AccountEntity
 import com.pocketfinancer.data.db.entity.AdmittedSmsSourceEntity
+import com.pocketfinancer.data.db.entity.SmsProcessingAnalysisEntity
 import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
+import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
+import com.pocketfinancer.data.db.entity.SmsSelectorAttemptEntity
+import com.pocketfinancer.data.db.entity.TransactionEntity
 import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -50,7 +56,7 @@ class SmsAutomaticPersistenceTest {
         assertEquals(ACCOUNT_ID, saved.accountId)
         assertEquals(1, database.transactionRevisionDao().getHistory(saved.id).size)
         assertEquals("persisted", database.smsProcessingDao().getOperation(OPERATION_ID)?.state)
-        assertEquals("persist", database.smsProcessingDao().getPersistenceDecision(OPERATION_ID)?.result)
+        assertEquals("eligible", database.smsProcessingDao().getPersistenceDecision(OPERATION_ID)?.result)
     }
 
     @Test
@@ -96,6 +102,137 @@ class SmsAutomaticPersistenceTest {
         assertEquals("claimed", database.smsProcessingDao().getOperation(SECOND_OPERATION_ID)?.state)
         assertNull(database.smsProcessingDao().getReconstructedResult(SECOND_OPERATION_ID))
         assertNull(database.smsProcessingDao().getPersistenceDecision(SECOND_OPERATION_ID))
+    }
+
+    @Test
+    fun `inside-tx duplicate window check rejects concurrent and v1_2 legacy null-currency duplicates`() =
+        runBlocking {
+            val claim = arrangeClaim()
+            // Migrated v1.2.0 transaction has null exactMinorUnits/currencyCode/currencyScale.
+            database.transactionDao().insert(
+                TransactionEntity(
+                    id = "legacy-tx-1",
+                    amount = 10.0,
+                    merchant = "SHOP",
+                    date = NOW - 60_000L,
+                    type = "debit",
+                    accountId = ACCOUNT_ID,
+                    rawMessage = "Rs 10.00 debited",
+                    sender = "AX-TEST",
+                    sourceProviderMessageId = "legacy-provider-msg",
+                    exactMinorUnits = null,
+                    currencyCode = null,
+                    currencyScale = null,
+                    sourceEventId = "legacy"
+                )
+            )
+            assertEquals(
+                1,
+                store.duplicateMatchCounts(
+                    operationId = OPERATION_ID,
+                    sourceId = SOURCE_ID,
+                    stableEventId = EVENT_ID,
+                    transactionFingerprint = "b".repeat(64),
+                    accountId = ACCOUNT_ID,
+                    direction = "debit",
+                    minorUnits = 1_000L,
+                    currency = "INR",
+                    primaryCurrency = "INR",
+                    occurredAtEpochMs = NOW,
+                    duplicateWindowMs = 300_000L
+                ).windowDuplicateMatches
+            )
+            assertFailsWith<SmsAutomaticDuplicateWindowConflict> {
+                store.persistEligibleTransaction(claim, input(), NOW + 2)
+            }
+            assertEquals(1, database.transactionDao().count())
+        }
+
+    @Test
+    fun `retried persistEligibleTransaction and settleDiscarded close open waiting_retry review cases and scrub artifacts`() =
+        runBlocking {
+            val claim = arrangeClaim()
+            database.smsProcessingDao().insertAnalysis(
+                SmsProcessingAnalysisEntity(
+                    id = "an-1",
+                    operationId = OPERATION_ID,
+                    analysisId = "a1",
+                    contractVersion = "pocketfinancer.sms-analysis/2",
+                    sourceHash = "s".repeat(64),
+                    configurationHash = "c".repeat(64),
+                    canonicalJson = "{\"raw_text\":\"sensitive body\"}",
+                    createdAt = NOW
+                )
+            )
+            database.smsProcessingDao().insertSelectorAttempt(
+                SmsSelectorAttemptEntity(
+                    id = "att-1",
+                    operationId = OPERATION_ID,
+                    attemptIndex = 0,
+                    runtimeProfileJson = "{}",
+                    requestJson = "{\"prompt\":\"sensitive body\"}",
+                    rawOutput = "{\"decision\":\"none\"}",
+                    outputByteCount = 20,
+                    completion = "complete",
+                    validatedSelectionJson = null,
+                    safeErrorCode = null,
+                    startedAt = NOW,
+                    completedAt = NOW + 1
+                )
+            )
+            database.smsProcessingDao().insertReviewCase(
+                SmsReviewCaseEntity(
+                    id = "rev-retry",
+                    sourceId = SOURCE_ID,
+                    currentOperationId = OPERATION_ID,
+                    state = "waiting_retry",
+                    revision = 1,
+                    reasonCodesJson = "[\"runtime_unavailable\"]",
+                    draftJson = null,
+                    stableEventIdsJson = "[\"$EVENT_ID\"]",
+                    createdAt = NOW,
+                    updatedAt = NOW
+                )
+            )
+
+            store.settleDiscarded(
+                claim = claim,
+                reason = "extractor_none",
+                now = NOW + 5,
+                retentionState = SmsProcessingStore.RETENTION_TOMBSTONED_NONE
+            )
+
+            assertEquals("discarded", database.smsProcessingDao().getReviewCase("rev-retry")?.state)
+            assertEquals("{}", database.smsProcessingDao().getAnalysis(OPERATION_ID)?.canonicalJson)
+            assertEquals("{}", database.smsProcessingDao().getLatestSelectorAttempt(OPERATION_ID)?.requestJson)
+            assertNull(database.smsProcessingDao().getLatestSelectorAttempt(OPERATION_ID)?.rawOutput)
+            val tombstoned = database.smsProcessingDao().getSource(SOURCE_ID)!!
+            assertEquals("", tombstoned.rawMessage)
+            assertTrue(!tombstoned.tombstoneMetadataJson.isNullOrBlank())
+        }
+
+    @Test
+    fun `persisted retry transaction closes open waiting_retry review case`() = runBlocking {
+        val claim = arrangeClaim()
+        database.smsProcessingDao().insertReviewCase(
+            SmsReviewCaseEntity(
+                id = "rev-persist",
+                sourceId = SOURCE_ID,
+                currentOperationId = OPERATION_ID,
+                state = "waiting_retry",
+                revision = 1,
+                reasonCodesJson = "[\"runtime_unavailable\"]",
+                draftJson = null,
+                stableEventIdsJson = "[\"$EVENT_ID\"]",
+                createdAt = NOW,
+                updatedAt = NOW
+            )
+        )
+
+        store.persistEligibleTransaction(claim, input(), NOW + 5)
+
+        assertEquals("resolved_automatic", database.smsProcessingDao().getReviewCase("rev-persist")?.state)
+        assertTrue(database.smsProcessingDao().getOpenReviewCases().isEmpty())
     }
 
     private suspend fun arrangeClaim(): SmsOperationClaim {

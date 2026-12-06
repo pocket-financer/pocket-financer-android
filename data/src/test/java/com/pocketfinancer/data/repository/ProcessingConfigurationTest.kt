@@ -35,6 +35,12 @@ class ProcessingConfigurationTest {
 
         repository.clear()
         assertNull(repository.confirmedPrimaryCurrency())
+        assertNull(repository.confirmedPrimaryCurrencyFlow.value)
+
+        repository.confirmPrimaryCurrency("INR")
+        assertEquals("INR", repository.confirmedPrimaryCurrencyFlow.value)
+        repository.clear()
+        assertNull(repository.confirmedPrimaryCurrencyFlow.value)
     }
 
     @Test

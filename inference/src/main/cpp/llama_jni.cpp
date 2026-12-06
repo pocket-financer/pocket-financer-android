@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <vector>
 #include <algorithm>
+#include <cstdint>
 #include <string>
 #include <cstring>
 #include <cstdlib>
@@ -67,6 +68,153 @@ static bool operation_stopped(ModelInstance *inst, jlong operation_id) {
 static int get_optimal_thread_count() {
     int cores = (int)std::thread::hardware_concurrency();
     return std::max(1, std::min(cores, 4));
+}
+
+static void append_utf8(std::string &out, uint32_t cp) {
+    if (cp <= 0x7F) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FF) {
+        out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+        out.push_back(static_cast<char>(0xF0 | ((cp >> 18) & 0x07)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        append_utf8(out, 0xFFFD);
+    }
+}
+
+static std::string jstring_to_utf8(JNIEnv *env, jstring jstr) {
+    if (!jstr) return {};
+    const jsize len = env->GetStringLength(jstr);
+    if (len <= 0) return {};
+    const jchar *chars = env->GetStringChars(jstr, nullptr);
+    if (!chars) return {};
+    std::string out;
+    out.reserve(static_cast<size_t>(len));
+    for (jsize i = 0; i < len; ++i) {
+        uint32_t ch = chars[i];
+        if (ch >= 0xD800 && ch <= 0xDBFF) {
+            if (i + 1 < len && chars[i + 1] >= 0xDC00 && chars[i + 1] <= 0xDFFF) {
+                const uint32_t low = chars[++i];
+                const uint32_t cp = 0x10000 + (((ch - 0xD800) << 10) | (low - 0xDC00));
+                append_utf8(out, cp);
+            } else {
+                append_utf8(out, 0xFFFD);
+            }
+        } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+            append_utf8(out, 0xFFFD);
+        } else {
+            append_utf8(out, ch);
+        }
+    }
+    env->ReleaseStringChars(jstr, chars);
+    return out;
+}
+
+static jstring utf8_to_jstring(JNIEnv *env, const std::string &utf8) {
+    if (utf8.empty()) {
+        return env->NewString(reinterpret_cast<const jchar *>(u""), 0);
+    }
+    std::vector<jchar> utf16;
+    utf16.reserve(utf8.size());
+    const auto *bytes = reinterpret_cast<const uint8_t *>(utf8.data());
+    const size_t len = utf8.size();
+    size_t i = 0;
+    while (i < len) {
+        const uint8_t b0 = bytes[i];
+        uint32_t cp = 0xFFFD;
+        if (b0 <= 0x7F) {
+            cp = b0;
+            i += 1;
+        } else if ((b0 & 0xE0) == 0xC0) {
+            if (i + 1 < len && (bytes[i + 1] & 0xC0) == 0x80) {
+                uint32_t decoded = ((b0 & 0x1F) << 6) | (bytes[i + 1] & 0x3F);
+                if (decoded >= 0x80) cp = decoded;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if ((b0 & 0xF0) == 0xE0) {
+            if (i + 2 < len && (bytes[i + 1] & 0xC0) == 0x80 && (bytes[i + 2] & 0xC0) == 0x80) {
+                uint32_t decoded = ((b0 & 0x0F) << 12) |
+                                   ((bytes[i + 1] & 0x3F) << 6) |
+                                   (bytes[i + 2] & 0x3F);
+                if (decoded >= 0x800 && !(decoded >= 0xD800 && decoded <= 0xDFFF)) cp = decoded;
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else if ((b0 & 0xF8) == 0xF0) {
+            if (i + 3 < len &&
+                (bytes[i + 1] & 0xC0) == 0x80 &&
+                (bytes[i + 2] & 0xC0) == 0x80 &&
+                (bytes[i + 3] & 0xC0) == 0x80) {
+                uint32_t decoded = ((b0 & 0x07) << 18) |
+                                   ((bytes[i + 1] & 0x3F) << 12) |
+                                   ((bytes[i + 2] & 0x3F) << 6) |
+                                   (bytes[i + 3] & 0x3F);
+                if (decoded >= 0x10000 && decoded <= 0x10FFFF) cp = decoded;
+                i += 4;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+        if (cp <= 0xFFFF) {
+            utf16.push_back(static_cast<jchar>(cp));
+        } else {
+            const uint32_t v = cp - 0x10000;
+            utf16.push_back(static_cast<jchar>(0xD800 + (v >> 10)));
+            utf16.push_back(static_cast<jchar>(0xDC00 + (v & 0x3FF)));
+        }
+    }
+    return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
+}
+
+static size_t utf8_complete_prefix_length(const std::string &buf) {
+    const size_t len = buf.size();
+    if (len == 0) return 0;
+    const auto *bytes = reinterpret_cast<const uint8_t *>(buf.data());
+    if ((bytes[len - 1] & 0x80) == 0) return len;
+
+    size_t cont = 0;
+    size_t idx = len;
+    while (idx > 0 && cont < 3 && (bytes[idx - 1] & 0xC0) == 0x80) {
+        --idx;
+        ++cont;
+    }
+    if (idx == 0) return len;
+    const uint8_t lead = bytes[idx - 1];
+    size_t expected = 0;
+    if ((lead & 0xE0) == 0xC0) expected = 2;
+    else if ((lead & 0xF0) == 0xE0) expected = 3;
+    else if ((lead & 0xF8) == 0xF0) expected = 4;
+    else return len;
+
+    const size_t available = len - (idx - 1);
+    return (available < expected) ? (idx - 1) : len;
+}
+
+static int parse_hex4(const char *s, uint32_t &out) {
+    uint32_t v = 0;
+    for (int i = 0; i < 4; ++i) {
+        const char c = s[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= static_cast<uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= static_cast<uint32_t>(c - 'A' + 10);
+        else return 0;
+    }
+    out = v;
+    return 1;
 }
 
 // ── Log callback (routes llama.cpp logs to Android logcat) ──────────────────
@@ -212,26 +360,29 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
 
     auto *inst = jlong_to_instance(handle);
     if (!inst || !inst->ctx || !operation_matches(inst, operation_id)) {
-        return env->NewStringUTF("");
+        return utf8_to_jstring(env, "");
     }
 
-    const char *prompt  = env->GetStringUTFChars(jprompt, nullptr);
-    const char *grammar = jgrammar ? env->GetStringUTFChars(jgrammar, nullptr) : nullptr;
-    const char *stop    = jstop    ? env->GetStringUTFChars(jstop, nullptr)    : nullptr;
-
-    if (!prompt) return env->NewStringUTF("");
+    if (!jprompt) return utf8_to_jstring(env, "");
+    const std::string prompt_str = jstring_to_utf8(env, jprompt);
+    const std::string grammar_str = jgrammar ? jstring_to_utf8(env, jgrammar) : std::string();
+    const std::string stop_str = jstop ? jstring_to_utf8(env, jstop) : std::string();
 
     // Tokenize prompt
     bool add_special = !jkeep_cache;
-    int n_tokens = -llama_tokenize(inst->vocab, prompt, (int)strlen(prompt), nullptr, 0, add_special, true);
+    int n_tokens = -llama_tokenize(
+        inst->vocab, prompt_str.c_str(), (int)prompt_str.size(), nullptr, 0, add_special, true
+    );
+    if (n_tokens <= 0) {
+        return utf8_to_jstring(env, "");
+    }
     std::vector<llama_token> tokens(n_tokens);
-    llama_tokenize(inst->vocab, prompt, (int)strlen(prompt), tokens.data(), n_tokens, add_special, true);
+    llama_tokenize(
+        inst->vocab, prompt_str.c_str(), (int)prompt_str.size(), tokens.data(), n_tokens, add_special, true
+    );
 
     if (tokens.empty()) {
-        env->ReleaseStringUTFChars(jprompt, prompt);
-        if (grammar) env->ReleaseStringUTFChars(jgrammar, grammar);
-        if (stop)    env->ReleaseStringUTFChars(jstop, stop);
-        return env->NewStringUTF("");
+        return utf8_to_jstring(env, "");
     }
 
     int n_ctx = llama_n_ctx(inst->ctx);
@@ -265,6 +416,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
 
     // Result buffer
     std::string result;
+    std::string pending_utf8;
     bool json_started = false;
     bool mode_violation = false;
 
@@ -315,10 +467,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
     }
 
     if (prefill_failed) {
-        env->ReleaseStringUTFChars(jprompt, prompt);
-        if (grammar) env->ReleaseStringUTFChars(jgrammar, grammar);
-        if (stop)    env->ReleaseStringUTFChars(jstop, stop);
-        return env->NewStringUTF(result.c_str());
+        return utf8_to_jstring(env, result);
     }
 
     inst->n_past += n_tokens;
@@ -330,10 +479,10 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
 
         llama_sampler *smpl = llama_sampler_chain_init(sparams);
 
-        if (grammar && strlen(grammar) > 0) {
+        if (!grammar_str.empty()) {
             // Constrain logits with grammar, then sample greedily
             llama_sampler_chain_add(smpl, llama_sampler_init_grammar(
-                inst->vocab, grammar, "root"));
+                inst->vocab, grammar_str.c_str(), "root"));
             llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
         } else {
             // Greedy (deterministic) sampling with temperature
@@ -389,17 +538,29 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
                 }
                 if (!piece.empty()) {
                     result.append(piece);
-                    // No decoded thought prefix reaches the callback.
-                    if (jcallback && on_token_method) {
-                        jstring jtoken_piece = env->NewStringUTF(piece.c_str());
-                        env->CallVoidMethod(jcallback, on_token_method, jtoken_piece);
-                        env->DeleteLocalRef(jtoken_piece);
+                    pending_utf8.append(piece);
+                    const size_t complete_len = utf8_complete_prefix_length(pending_utf8);
+                    if (complete_len > 0) {
+                        std::string complete_chunk = pending_utf8.substr(0, complete_len);
+                        pending_utf8.erase(0, complete_len);
+                        // No decoded thought prefix reaches the callback.
+                        if (jcallback && on_token_method) {
+                            jstring jtoken_piece = utf8_to_jstring(env, complete_chunk);
+                            if (jtoken_piece) {
+                                env->CallVoidMethod(jcallback, on_token_method, jtoken_piece);
+                                env->DeleteLocalRef(jtoken_piece);
+                                if (env->ExceptionCheck()) {
+                                    env->ExceptionClear();
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             // Check stop string
-            if (stop && strlen(stop) > 0 && result.find(stop) != std::string::npos) {
+            if (!stop_str.empty() && result.find(stop_str) != std::string::npos) {
                 break;
             }
 
@@ -417,13 +578,21 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
             }
         }
 
+        if (!mode_violation && !pending_utf8.empty() && jcallback && on_token_method &&
+            !operation_stopped(inst, operation_id)) {
+            jstring jtoken_piece = utf8_to_jstring(env, pending_utf8);
+            if (jtoken_piece) {
+                env->CallVoidMethod(jcallback, on_token_method, jtoken_piece);
+                env->DeleteLocalRef(jtoken_piece);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                }
+            }
+        }
+
         llama_batch_free(batch_single);
         llama_sampler_free(smpl);
     }
-
-    env->ReleaseStringUTFChars(jprompt, prompt);
-    if (grammar) env->ReleaseStringUTFChars(jgrammar, grammar);
-    if (stop)    env->ReleaseStringUTFChars(jstop, stop);
 
     if (mode_violation) {
         jclass exception = env->FindClass("java/lang/IllegalStateException");
@@ -433,7 +602,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
         }
         return nullptr;
     }
-    return env->NewStringUTF(result.c_str());
+    return utf8_to_jstring(env, result);
 }
 
 // ── nativeApplyChatTemplate ─────────────────────────────────────────────────
@@ -444,6 +613,55 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
  * Returns number of messages parsed, or 0 on failure.
  * Messages are allocated at the given pointer (must hold up to 16 messages).
  */
+static std::string unescape_json_string(const char *val, int len) {
+    std::string out;
+    out.reserve(static_cast<size_t>(len));
+    for (int i = 0; i < len; ++i) {
+        if (val[i] == '\\' && i + 1 < len) {
+            const char esc = val[i + 1];
+            switch (esc) {
+                case '"':  out.push_back('"');  i++; break;
+                case '\\': out.push_back('\\'); i++; break;
+                case '/':  out.push_back('/');  i++; break;
+                case 'b':  out.push_back('\b'); i++; break;
+                case 'f':  out.push_back('\f'); i++; break;
+                case 'n':  out.push_back('\n'); i++; break;
+                case 'r':  out.push_back('\r'); i++; break;
+                case 't':  out.push_back('\t'); i++; break;
+                case 'u': {
+                    uint32_t cp = 0;
+                    if (i + 5 < len && parse_hex4(val + i + 2, cp)) {
+                        i += 5;
+                        if (cp >= 0xD800 && cp <= 0xDBFF &&
+                            i + 6 < len && val[i + 1] == '\\' && val[i + 2] == 'u') {
+                            uint32_t low = 0;
+                            if (parse_hex4(val + i + 3, low) && low >= 0xDC00 && low <= 0xDFFF) {
+                                cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+                                i += 6;
+                            } else {
+                                cp = 0xFFFD;
+                            }
+                        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                            cp = 0xFFFD;
+                        }
+                        append_utf8(out, cp);
+                    } else {
+                        out.push_back(val[i]);
+                    }
+                    break;
+                }
+                default:
+                    out.push_back(esc);
+                    i++;
+                    break;
+            }
+        } else {
+            out.push_back(val[i]);
+        }
+    }
+    return out;
+}
+
 static int parse_chat_messages_json(const char *json, llama_chat_message *out, int max_msgs) {
     int count = 0;
     const char *p = json;
@@ -473,7 +691,13 @@ static int parse_chat_messages_json(const char *json, llama_chat_message *out, i
             p++; // skip opening quote
 
             const char *key_start = p;
-            while (*p && *p != '"') p++;
+            while (*p && *p != '"') {
+                if (*p == '\\') {
+                    p++;
+                    if (!*p) return count;
+                }
+                p++;
+            }
             if (*p != '"') return count;
             int key_len = (int)(p - key_start);
             p++; // skip closing quote
@@ -488,11 +712,15 @@ static int parse_chat_messages_json(const char *json, llama_chat_message *out, i
                 p++; // skip opening quote
                 const char *val_start = p;
                 while (*p && *p != '"') {
-                    if (*p == '\\') p++; // skip escaped char
+                    if (*p == '\\') {
+                        p++;
+                        if (!*p) return count;
+                    }
                     p++;
                 }
                 int val_len = (int)(p - val_start);
-                if (*p == '"') p++; // skip closing quote
+                if (*p != '"') return count;
+                p++; // skip closing quote
 
                 if (key_len == 4 && strncmp(key_start, "role", 4) == 0) {
                     role_val = val_start;
@@ -510,25 +738,15 @@ static int parse_chat_messages_json(const char *json, llama_chat_message *out, i
         if (*p == '}') p++;
 
         if (role_val && content_val && count < max_msgs) {
-            // Allocate and copy strings
-            char *role_copy = (char *)malloc(role_len + 1);
-            char *content_copy = (char *)malloc(content_len + 1);
+            const std::string role_unescaped = unescape_json_string(role_val, role_len);
+            const std::string content_unescaped = unescape_json_string(content_val, content_len);
+            char *role_copy = (char *)malloc(role_unescaped.size() + 1);
+            char *content_copy = (char *)malloc(content_unescaped.size() + 1);
             if (role_copy && content_copy) {
-                memcpy(role_copy, role_val, role_len);
-                role_copy[role_len] = '\0';
-                // Unescape JSON escapes in content (simple \n handling)
-                int ci = 0;
-                for (int i = 0; i < content_len; i++) {
-                    if (content_val[i] == '\\' && i + 1 < content_len) {
-                        if (content_val[i + 1] == 'n') { content_copy[ci++] = '\n'; i++; }
-                        else if (content_val[i + 1] == '"') { content_copy[ci++] = '"'; i++; }
-                        else if (content_val[i + 1] == '\\') { content_copy[ci++] = '\\'; i++; }
-                        else { content_copy[ci++] = content_val[i]; }
-                    } else {
-                        content_copy[ci++] = content_val[i];
-                    }
-                }
-                content_copy[ci] = '\0';
+                memcpy(role_copy, role_unescaped.data(), role_unescaped.size());
+                role_copy[role_unescaped.size()] = '\0';
+                memcpy(content_copy, content_unescaped.data(), content_unescaped.size());
+                content_copy[content_unescaped.size()] = '\0';
 
                 out[count].role = role_copy;
                 out[count].content = content_copy;
@@ -555,11 +773,12 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeApplyChatTemplate(
 
     auto *inst = jlong_to_instance(handle);
     if (!inst || !inst->model || !operation_matches(inst, operation_id)) {
-        return env->NewStringUTF("");
+        return utf8_to_jstring(env, "");
     }
 
-    const char *messages_json = env->GetStringUTFChars(jmessages, nullptr);
-    if (!messages_json) return env->NewStringUTF("");
+    const std::string messages_str = jstring_to_utf8(env, jmessages);
+    if (messages_str.empty()) return utf8_to_jstring(env, "");
+    const char *messages_json = messages_str.c_str();
 
     // Calculate n_msg by counting '{' in JSON (safe upper bound)
     int n_msg_est = 0;
@@ -568,8 +787,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeApplyChatTemplate(
     }
 
     if (n_msg_est == 0) {
-        env->ReleaseStringUTFChars(jmessages, messages_json);
-        return env->NewStringUTF("");
+        return utf8_to_jstring(env, "");
     }
 
     // Allocate storage for messages
@@ -578,11 +796,9 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeApplyChatTemplate(
     // Parse JSON messages into llama_chat_message array
     int n_msgs = parse_chat_messages_json(messages_json, msgs.data(), n_msg_est);
 
-    env->ReleaseStringUTFChars(jmessages, messages_json);
-
     if (n_msgs == 0) {
         LOG_ERR("nativeApplyChatTemplate: failed to parse chat messages JSON\n");
-        return env->NewStringUTF("");
+        return utf8_to_jstring(env, "");
     }
 
     // Copy messages before releasing the JNI parser's malloc-backed strings.
@@ -609,10 +825,10 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeApplyChatTemplate(
         inputs.force_pure_content = true;
         const std::string rendered =
             common_chat_templates_apply(templates.get(), inputs).prompt;
-        return env->NewStringUTF(rendered.c_str());
+        return utf8_to_jstring(env, rendered);
     } catch (const std::exception &) {
         LOG_ERR("nativeApplyChatTemplate: non-thinking template rendering failed\n");
-        return env->NewStringUTF("");
+        return utf8_to_jstring(env, "");
     }
 }
 
@@ -704,26 +920,6 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeUnloadModel(
     return JNI_TRUE;
 }
 
-// ── nativeGetModelSize ──────────────────────────────────────────────────────
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeGetModelSize(
-    JNIEnv *env, jclass /*clazz*/, jstring jpath) {
-
-    const char *path = env->GetStringUTFChars(jpath, nullptr);
-    if (!path) return -1;
-
-    llama_model_params mparams = llama_model_default_params();
-    auto *model = llama_model_load_from_file(path, mparams);
-    jlong size = -1;
-    if (model) {
-        size = (jlong)llama_model_size(model);
-        llama_model_free(model);
-    }
-    env->ReleaseStringUTFChars(jpath, path);
-    return size;
-}
-
 // ── nativeTokenize ─────────────────────────────────────────────────────────
 
 extern "C" JNIEXPORT jintArray JNICALL
@@ -736,17 +932,20 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeTokenize(
         return nullptr;
     }
 
-    const char *text = env->GetStringUTFChars(jtext, nullptr);
-    if (!text) return nullptr;
+    if (!jtext) return nullptr;
+    const std::string text_str = jstring_to_utf8(env, jtext);
 
-    int n_tokens = -llama_tokenize(inst->vocab, text, (int)strlen(text), nullptr, 0, add_special, true);
+    int n_tokens = -llama_tokenize(
+        inst->vocab, text_str.c_str(), (int)text_str.size(), nullptr, 0, add_special, true
+    );
     if (n_tokens < 0) {
-        env->ReleaseStringUTFChars(jtext, text);
         return nullptr;
     }
 
     std::vector<llama_token> tokens(n_tokens);
-    llama_tokenize(inst->vocab, text, (int)strlen(text), tokens.data(), n_tokens, add_special, true);
+    llama_tokenize(
+        inst->vocab, text_str.c_str(), (int)text_str.size(), tokens.data(), n_tokens, add_special, true
+    );
 
     jintArray result = env->NewIntArray(n_tokens);
     jint *result_ptr = env->GetIntArrayElements(result, nullptr);
@@ -755,89 +954,6 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeTokenize(
     }
     env->ReleaseIntArrayElements(result, result_ptr, 0);
 
-    env->ReleaseStringUTFChars(jtext, text);
     return result;
-}
-
-// ── nativeSaveSession ───────────────────────────────────────────────────────
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeSaveSession(
-    JNIEnv *env, jclass /*clazz*/, jlong handle, jlong operation_id,
-    jstring jpath, jintArray jtokens) {
-
-    auto *inst = jlong_to_instance(handle);
-    if (!inst || !inst->ctx || !operation_matches(inst, operation_id)) {
-        return JNI_FALSE;
-    }
-
-    const char *path = env->GetStringUTFChars(jpath, nullptr);
-    if (!path) return JNI_FALSE;
-
-    jsize n_tokens = env->GetArrayLength(jtokens);
-    jint *tokens_ptr = env->GetIntArrayElements(jtokens, nullptr);
-
-    std::vector<llama_token> tokens(n_tokens);
-    for (jsize i = 0; i < n_tokens; ++i) {
-        tokens[i] = static_cast<llama_token>(tokens_ptr[i]);
-    }
-    env->ReleaseIntArrayElements(jtokens, tokens_ptr, JNI_ABORT);
-
-    bool ok = llama_state_save_file(inst->ctx, path, tokens.data(), tokens.size());
-
-    __android_log_print(ANDROID_LOG_INFO, "pocketfinancer_llm",
-                        "nativeSaveSession: saved session to %s (status=%d, tokens=%d)", path, ok, n_tokens);
-
-    env->ReleaseStringUTFChars(jpath, path);
-    return ok ? JNI_TRUE : JNI_FALSE;
-}
-
-// ── nativeLoadSession ───────────────────────────────────────────────────────
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeLoadSession(
-    JNIEnv *env, jclass /*clazz*/, jlong handle, jlong operation_id,
-    jstring jpath, jintArray jtokens_out) {
-
-    auto *inst = jlong_to_instance(handle);
-    if (!inst || !inst->ctx || !operation_matches(inst, operation_id)) {
-        return -1;
-    }
-
-    const char *path = env->GetStringUTFChars(jpath, nullptr);
-    if (!path) return -1;
-
-    jsize max_tokens = env->GetArrayLength(jtokens_out);
-    std::vector<llama_token> tokens(max_tokens);
-    size_t n_tokens_loaded = 0;
-
-    // Clear KV cache for sequence 0 before loading session to prevent interleaving corruption
-    llama_memory_seq_rm(llama_get_memory(inst->ctx), 0, -1, -1);
-    inst->n_past = 0;
-
-    bool ok = llama_state_load_file(inst->ctx, path, tokens.data(), tokens.size(), &n_tokens_loaded);
-    if (!ok) {
-        __android_log_print(ANDROID_LOG_ERROR, "pocketfinancer_llm",
-                            "nativeLoadSession: failed to load session from %s", path);
-        env->ReleaseStringUTFChars(jpath, path);
-        return -1;
-    }
-
-    // Copy tokens back to dynamic buffer
-    jint *tokens_ptr = env->GetIntArrayElements(jtokens_out, nullptr);
-    for (size_t i = 0; i < n_tokens_loaded && i < static_cast<size_t>(max_tokens); ++i) {
-        tokens_ptr[i] = static_cast<jint>(tokens[i]);
-    }
-    env->ReleaseIntArrayElements(jtokens_out, tokens_ptr, 0);
-
-    // Update context pointer position
-    inst->n_past = static_cast<int>(n_tokens_loaded);
-
-    __android_log_print(ANDROID_LOG_INFO, "pocketfinancer_llm",
-                        "nativeLoadSession: loaded session from %s (tokens=%zu, n_past=%d)",
-                        path, n_tokens_loaded, inst->n_past);
-
-    env->ReleaseStringUTFChars(jpath, path);
-    return static_cast<jint>(n_tokens_loaded);
 }
 

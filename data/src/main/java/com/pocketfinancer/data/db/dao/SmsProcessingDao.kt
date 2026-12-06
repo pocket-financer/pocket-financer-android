@@ -15,8 +15,6 @@ import com.pocketfinancer.data.db.entity.SmsReconstructedResultEntity
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
 import com.pocketfinancer.data.db.entity.SmsReviewCaseV2ExtensionEntity
 import com.pocketfinancer.data.db.entity.SmsSelectorAttemptEntity
-import com.pocketfinancer.data.db.entity.SmsSourceMetadataEventEntity
-import com.pocketfinancer.data.db.entity.SmsTraceImportReceiptEntity
 import com.pocketfinancer.data.db.entity.SmsUserFeedbackEventEntity
 import com.pocketfinancer.data.db.entity.TransactionEntity
 import kotlinx.coroutines.flow.Flow
@@ -25,9 +23,6 @@ import kotlinx.coroutines.flow.Flow
 interface SmsProcessingDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSource(source: AdmittedSmsSourceEntity): Long
-
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertSourceMetadata(event: SmsSourceMetadataEventEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertOperation(operation: SmsProcessingOperationEntity)
@@ -59,9 +54,6 @@ interface SmsProcessingDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertFeedbackEvent(event: SmsUserFeedbackEventEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertTraceImportReceipt(receipt: SmsTraceImportReceiptEntity): Long
-
     @Query("SELECT * FROM sms_admitted_sources WHERE id = :sourceId")
     suspend fun getSource(sourceId: String): AdmittedSmsSourceEntity?
 
@@ -70,6 +62,54 @@ interface SmsProcessingDao {
             "WHERE sourceConnector = :connector AND sourceMessageId = :messageId LIMIT 1"
     )
     suspend fun getSourceByIdentity(connector: String, messageId: String): AdmittedSmsSourceEntity?
+
+    @Query(
+        """
+        SELECT * FROM sms_admitted_sources
+        WHERE sourceConnector = :connector
+          AND (
+            sourceMessageId = :messageId
+            OR (
+                :providerMessageId IS NOT NULL
+                AND sourceProviderMessageId = :providerMessageId
+            )
+            OR (
+                (
+                    :providerMessageId IS NULL
+                    OR sourceProviderMessageId IS NULL
+                )
+                AND (
+                    sourceFingerprint = :fingerprint
+                    OR sourceAlternateFingerprint = :fingerprint
+                    OR (
+                        :alternateFingerprint IS NOT NULL
+                        AND (
+                            sourceFingerprint = :alternateFingerprint
+                            OR sourceAlternateFingerprint = :alternateFingerprint
+                        )
+                    )
+                )
+            )
+          )
+        ORDER BY
+            CASE
+                WHEN sourceMessageId = :messageId THEN 0
+                WHEN :providerMessageId IS NOT NULL AND sourceProviderMessageId = :providerMessageId THEN 1
+                WHEN sourceProviderMessageId IS NULL THEN 2
+                ELSE 3
+            END,
+            admittedAt ASC,
+            id ASC
+        LIMIT 1
+        """
+    )
+    suspend fun findSourceByIdentityOrFingerprint(
+        connector: String,
+        messageId: String,
+        providerMessageId: String?,
+        fingerprint: String,
+        alternateFingerprint: String?
+    ): AdmittedSmsSourceEntity?
 
     @Query(
         "SELECT * FROM transactions " +
@@ -103,11 +143,20 @@ interface SmsProcessingDao {
     suspend fun getReconstructedResult(operationId: String): SmsReconstructedResultEntity?
 
     @Query(
-        "SELECT COUNT(*) FROM sms_reconstructed_results " +
-            "WHERE operationId != :operationId AND transactionFingerprint = :fingerprint"
+        """
+        SELECT COUNT(DISTINCT op.sourceId) FROM sms_reconstructed_results AS res
+        JOIN sms_processing_operations AS op ON op.id = res.operationId
+        WHERE op.id != :operationId
+          AND op.sourceId != :sourceId
+          AND op.stableEventId != :stableEventId
+          AND op.state = 'persisted'
+          AND res.transactionFingerprint = :fingerprint
+        """
     )
     suspend fun countMatchingTransactionFingerprints(
         operationId: String,
+        sourceId: String,
+        stableEventId: String,
         fingerprint: String
     ): Int
 
@@ -154,12 +203,12 @@ interface SmsProcessingDao {
           AND review.state = 'open'
           AND review.revision = 0
           AND review.draftJson IS NULL
-          AND operation.contractReleaseId IN ('native-integration-v5', 'native-integration-v6', 'pocketfinancer.sms-pipeline/1')
+          AND operation.contractReleaseId = 'pocketfinancer.sms-pipeline/1'
         ORDER BY operation.createdAt DESC, review.updatedAt DESC, review.id DESC
         LIMIT 1
         """
     )
-    suspend fun getUneditedOpenV5ReviewCaseForSource(sourceId: String): SmsReviewCaseEntity?
+    suspend fun getUneditedOpenReviewCaseForSource(sourceId: String): SmsReviewCaseEntity?
 
     @Query("SELECT * FROM sms_user_feedback_events WHERE actionId = :actionId")
     suspend fun getFeedbackByAction(actionId: String): SmsUserFeedbackEventEntity?
@@ -195,16 +244,16 @@ interface SmsProcessingDao {
     suspend fun getOpenReviewCases(): List<SmsReviewCaseEntity>
 
     @Query(
-        "SELECT COUNT(*) FROM sms_review_cases " +
-            "WHERE state IN ('open', 'draft', 'waiting_retry')"
-    )
-    fun observeOpenReviewCount(): Flow<Int>
-
-    @Query(
         "SELECT * FROM sms_review_cases " +
             "WHERE state IN ('open', 'draft', 'waiting_retry') ORDER BY updatedAt ASC"
     )
     fun observeOpenReviewCases(): Flow<List<SmsReviewCaseEntity>>
+
+    @Query(
+        "SELECT COUNT(*) FROM sms_review_cases " +
+            "WHERE state IN ('open', 'draft', 'waiting_retry')"
+    )
+    fun observeOpenReviewCaseCount(): Flow<Int>
 
     @Query(
         "SELECT * FROM sms_processing_operations " +
@@ -411,20 +460,10 @@ interface SmsProcessingDao {
     @Query(
         """
         UPDATE sms_admitted_sources
-        SET rawMessage = '', sender = '', retentionState = 'terminally_discarded',
-            deletionEpoch = deletionEpoch + 1
-        WHERE id = :sourceId AND deletionEpoch = :expectedDeletionEpoch
-        """
-    )
-    suspend fun eraseTerminalSource(sourceId: String, expectedDeletionEpoch: Long): Int
-
-    @Query(
-        """
-        UPDATE sms_admitted_sources
         SET rawMessage = '',
             sender = '',
             retentionState = :retentionState,
-            sourceAlternateFingerprint = :tombstoneMetadata,
+            tombstoneMetadataJson = :tombstoneMetadata,
             deletionEpoch = deletionEpoch + 1
         WHERE id = :sourceId AND deletionEpoch = :expectedDeletionEpoch
         """
@@ -438,10 +477,114 @@ interface SmsProcessingDao {
 
     @Query(
         """
+        UPDATE sms_processing_analyses
+        SET canonicalJson = '{}'
+        WHERE operationId IN (
+            SELECT id FROM sms_processing_operations WHERE sourceId = :sourceId
+        )
+        """
+    )
+    suspend fun scrubAnalysesForSource(sourceId: String): Int
+
+    @Query(
+        """
+        UPDATE sms_selector_attempts
+        SET requestJson = '{}',
+            rawOutput = NULL,
+            validatedSelectionJson = NULL
+        WHERE operationId IN (
+            SELECT id FROM sms_processing_operations WHERE sourceId = :sourceId
+        )
+        """
+    )
+    suspend fun scrubSelectorAttemptsForSource(sourceId: String): Int
+
+    @Query(
+        """
+        UPDATE sms_reconstructed_results
+        SET semanticResultJson = NULL
+        WHERE operationId IN (
+            SELECT id FROM sms_processing_operations WHERE sourceId = :sourceId
+        )
+        """
+    )
+    suspend fun scrubReconstructedResultsForSource(sourceId: String): Int
+
+    @Query(
+        """
+        UPDATE sms_reconstructed_results
+        SET semanticResultJson = NULL
+        WHERE operationId != :keepOperationId
+          AND operationId IN (
+              SELECT id FROM sms_processing_operations WHERE sourceId = :sourceId
+          )
+        """
+    )
+    suspend fun scrubPriorReconstructedResultsForSource(
+        sourceId: String,
+        keepOperationId: String
+    ): Int
+
+    @Query(
+        """
+        UPDATE sms_review_case_v2_extensions
+        SET analyzerSuggestionsJson = '[]',
+            fieldEvidenceJson = '[]'
+        WHERE operationId IN (
+            SELECT id FROM sms_processing_operations WHERE sourceId = :sourceId
+        )
+        """
+    )
+    suspend fun scrubReviewExtensionsForSource(sourceId: String): Int
+
+    @Query(
+        """
+        UPDATE sms_review_cases
+        SET draftJson = NULL
+        WHERE sourceId = :sourceId
+        """
+    )
+    suspend fun scrubReviewDraftsForSource(sourceId: String): Int
+
+    @Query(
+        """
+        UPDATE sms_review_cases
+        SET state = :newState,
+            currentOperationId = :operationId,
+            draftJson = NULL,
+            updatedAt = :now
+        WHERE sourceId = :sourceId
+          AND state IN ('open', 'draft', 'waiting_retry')
+        """
+    )
+    suspend fun closeOpenReviewCasesForSource(
+        sourceId: String,
+        operationId: String,
+        newState: String,
+        now: Long
+    ): Int
+
+    @Query(
+        """
         UPDATE sms_admitted_sources
         SET sourceMessageId = :messageId,
             sourceProviderMessageId = COALESCE(sourceProviderMessageId, :providerMessageId),
-            sourceAlternateFingerprint = COALESCE(sourceAlternateFingerprint, :alternateFingerprint)
+            sourceFingerprint = CASE
+                WHEN :providerMessageId IS NOT NULL THEN :fingerprint
+                ELSE sourceFingerprint
+            END,
+            sourceAlternateFingerprint = COALESCE(
+                sourceAlternateFingerprint,
+                CASE
+                    WHEN sourceFingerprint != :fingerprint THEN sourceFingerprint
+                    WHEN :alternateFingerprint IS NOT NULL AND sourceFingerprint != :alternateFingerprint THEN :alternateFingerprint
+                    ELSE NULL
+                END
+            ),
+            sourceTimestamp = CASE
+                WHEN :providerMessageId IS NOT NULL THEN :sourceTimestamp
+                ELSE sourceTimestamp
+            END
         WHERE id = :sourceId
           AND retentionState = 'admitted'
           AND NOT EXISTS (
@@ -453,7 +596,9 @@ interface SmsProcessingDao {
         sourceId: String,
         messageId: String,
         providerMessageId: String?,
-        alternateFingerprint: String?
+        fingerprint: String,
+        alternateFingerprint: String?,
+        sourceTimestamp: Long
     ): Int
 
     @Query(

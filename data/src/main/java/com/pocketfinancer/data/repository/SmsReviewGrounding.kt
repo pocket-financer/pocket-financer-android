@@ -59,7 +59,7 @@ data class SmsReviewRetainedEvidence(
 )
 
 /**
- * Parses and revalidates the v4 review projection without trusting UI-provided
+ * Parses and revalidates the grounded review projection without trusting UI-provided
  * normalized values. Frozen offsets are Unicode-scalar offsets.
  */
 object SmsReviewGrounding {
@@ -74,12 +74,8 @@ object SmsReviewGrounding {
         val releaseId = configuration.getJSONObject("contract_release").getString("release_id")
         val contract = configuration.getString("contract")
         check(
-            (releaseId == "native-integration-v5" &&
-                contract == "pocketfinancer.processing-config/5") ||
-                (releaseId == "native-integration-v6" &&
-                    contract == "pocketfinancer.processing-config/6") ||
-                (releaseId == "pocketfinancer.sms-pipeline/1" &&
-                    contract == "pocketfinancer.sms-pipeline/1")
+            releaseId == "pocketfinancer.sms-pipeline/1" &&
+                contract == "pocketfinancer.sms-pipeline/1"
         )
         check(configuration.getJSONObject("persistence_policy").getString("rollout_mode") == "automatic")
         val receipt = configuration.getJSONObject("received_timestamp")
@@ -257,7 +253,7 @@ object SmsReviewGrounding {
                     val direction = JSONObject("{\"value\":${correction.newValueJson}}")
                         .getString("value")
                     require(direction in setOf("debit", "credit"))
-                    require(directionFrom(span.text) == direction)
+                    require(directionGrounded(direction, span.text))
                     value = value.copy(direction = direction, directionSpan = span)
                 }
                 "account" -> {
@@ -380,23 +376,73 @@ object SmsReviewGrounding {
         .trim().lowercase(Locale.ROOT).replace("ß", "ss").replace("ς", "σ")
         .replace(Regex("\\s+"), " ")
 
-    fun directionFrom(text: String): String? {
-        val normalized = normalizeText(text)
-        val debit = listOf(
-            "debit", "debited", "deducted", "withdrawn", "spent", "paid", "charged",
-            "sent", "txn", "transaction", "payment", "transfer", "transferred",
-            "purchase", "purchased", "autopaid", "without otp", "dr", "used"
-        )
-        val credit = listOf(
-            "credit", "credited", "deposited", "deposit", "received",
-            "refunded", "refund", "reversed", "reversal", "cr", "cashback", "adjusted"
-        )
-        return when {
-            debit.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(normalized) } -> "debit"
-            credit.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(normalized) } -> "credit"
-            else -> null
+    fun directionGrounded(direction: String, text: String): Boolean {
+        val cues = when (direction) {
+            "debit" -> DEBIT_CUES
+            "credit" -> CREDIT_CUES
+            else -> return false
+        }
+        val normalized = normalizeDirectionText(text)
+        return cues.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(normalized) }
+    }
+
+    fun inferredDirection(text: String): String? {
+        val normalized = normalizeDirectionText(text)
+        if (EXPLICIT_DEBIT_CUES.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(normalized) }) {
+            return "debit"
+        }
+        val withoutCreditCard = normalized.replace(Regex("\\bcredit\\s+cards?\\b"), " ")
+        if (CREDIT_CUES.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(withoutCreditCard) }) {
+            return "credit"
+        }
+        if (NEUTRAL_DEBIT_CUES.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(normalized) }) {
+            return "debit"
+        }
+        if (CREDIT_CUES.any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(normalized) }) {
+            return "credit"
+        }
+        return null
+    }
+
+    fun supportedDirections(text: String): List<String> = buildList {
+        inferredDirection(text)?.takeIf { directionGrounded(it, text) }?.let(::add)
+        listOf("debit", "credit").forEach { candidate ->
+            if (candidate !in this && directionGrounded(candidate, text)) {
+                add(candidate)
+            }
         }
     }
+
+    fun directionFrom(text: String): String? = inferredDirection(text)
+
+    private fun normalizeDirectionText(value: String): String = normalizeText(value)
+
+    private fun frozenCaseFold(value: String): String {
+        val result = StringBuilder()
+        var index = 0
+        while (index < value.length) {
+            val codePoint = value.codePointAt(index)
+            var mapped = String(Character.toChars(codePoint)).lowercase(Locale.ROOT)
+            if (mapped == "ß") mapped = "ss"
+            if (mapped == "ς") mapped = "σ"
+            result.append(mapped)
+            index += Character.charCount(codePoint)
+        }
+        return result.toString()
+    }
+
+    private val EXPLICIT_DEBIT_CUES = listOf(
+        "debit", "debited", "deducted", "withdrawn", "spent", "paid", "charged",
+        "sent", "purchase", "purchased", "autopaid", "without otp", "dr", "used"
+    )
+    private val NEUTRAL_DEBIT_CUES = listOf(
+        "txn", "transaction", "payment", "transfer", "transferred"
+    )
+    private val DEBIT_CUES = EXPLICIT_DEBIT_CUES + NEUTRAL_DEBIT_CUES
+    private val CREDIT_CUES = listOf(
+        "credit", "credited", "deposited", "deposit", "received",
+        "refunded", "refund", "reversed", "reversal", "cr", "cashback", "adjusted"
+    )
 
     fun minorUnits(text: String, currency: String): Long {
         val scale = CurrencyScaleRegistry.scale(currency) ?: error("Unsupported currency")
@@ -448,7 +494,7 @@ object SmsReviewGrounding {
         require(value.receiptTimestampEpochMs >= 0)
         require((value.counterparty == null) == (value.counterpartySpan == null))
         require(minorUnits(value.amountSpan.text, value.currency) == value.amountMinorUnits)
-        require(directionFrom(value.directionSpan.text) == value.direction)
+        require(directionGrounded(value.direction, value.directionSpan.text))
         require(normalizeAccount(value.accountSpan.text) == normalizeAccount(value.accountReference))
         if (value.counterparty != null) {
             require(normalizeText(requireNotNull(value.counterpartySpan).text) == normalizeText(value.counterparty))

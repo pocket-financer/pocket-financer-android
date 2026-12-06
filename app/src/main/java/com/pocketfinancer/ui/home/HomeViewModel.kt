@@ -10,12 +10,17 @@ import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
 import com.pocketfinancer.data.repository.AccountRepository
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
+import com.pocketfinancer.data.repository.SmsIngestionRepository
+import com.pocketfinancer.data.repository.SmsReviewRepository
 import com.pocketfinancer.data.repository.TransactionRepository
+import com.pocketfinancer.sms.SmsWorkScheduler
+import com.pocketfinancer.ui.common.CurrencyFormatter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import com.pocketfinancer.pipeline.sms.SmsContractAssets
 import com.pocketfinancer.pipeline.sms.SmsPrefilter
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
@@ -42,12 +47,20 @@ import com.pocketfinancer.ui.transactions.withLedgerEditAdmission
 import java.util.Calendar
 import javax.inject.Inject
 
+data class PeriodCurrencyTotal(
+    val currencyCode: String,
+    val amount: Double,
+    val txnCount: Int
+)
+
 data class PeriodData(
     val amount: Double = 0.0,
+    val currencyCode: String = "INR",
     val txnCount: Int = 0,
     val deltaDir: String = "same", // "less" | "more" | "same"
     val deltaLabel: String = "No spending in either period",
-    val recent: List<Transaction> = emptyList()
+    val recent: List<Transaction> = emptyList(),
+    val secondaryCurrencies: List<PeriodCurrencyTotal> = emptyList()
 )
 
 data class ModelUpgradeRecommendation(
@@ -85,8 +98,12 @@ data class HomeUiState(
     val manualOperationStartPending: Boolean = false,
     val automaticProcessingEnabled: Boolean =
         AutomaticProcessingPreferences.DEFAULT_ENABLED,
+    val openReviewCount: Int = 0,
     val primaryCurrency: String = "INR",
     val primaryCurrencyConfirmed: Boolean = true,
+    val selectedUpgradeCurrency: String = "INR",
+    val pendingAlertCount: Int = 0,
+    val primaryCurrencyError: String? = null,
     val heatmapState: CashFlowHeatmapState = CashFlowHeatmapState(),
     val monthlyStatement: MonthlyStatementData? = null,
     val selectedTransaction: Transaction? = null,
@@ -407,17 +424,18 @@ class HomeViewModel @Inject constructor(
     private val automaticSmsProcessingActivityStore:
         AutomaticSmsProcessingActivityStore,
     private val processingConfigurationRepository:
-        ProcessingConfigurationRepository
+        ProcessingConfigurationRepository,
+    private val smsReviewRepository: SmsReviewRepository,
+    private val smsIngestionRepository: SmsIngestionRepository,
+    private val smsWorkScheduler: SmsWorkScheduler
 ) : ViewModel() {
 
     private val _selectedPeriod = MutableStateFlow("Day")
     val selectedPeriod: StateFlow<String> = _selectedPeriod.asStateFlow()
-    private val _primaryCurrency = MutableStateFlow(
+    private val _selectedUpgradeCurrency = MutableStateFlow(
         processingConfigurationRepository.confirmedPrimaryCurrency() ?: "INR"
     )
-    private val _primaryCurrencyConfirmed = MutableStateFlow(
-        processingConfigurationRepository.confirmedPrimaryCurrency() != null
-    )
+    private val _primaryCurrencyError = MutableStateFlow<String?>(null)
     private val _heatmapMode = MutableStateFlow(HeatmapMode.OUT)
     private val _selectedDayIso = MutableStateFlow<String?>(null)
     private val _selectedCurrency = MutableStateFlow<String?>(null)
@@ -457,8 +475,6 @@ class HomeViewModel @Inject constructor(
 
     private data class HeatmapViewInputs(
         val accounts: List<Account>,
-        val primaryCurrency: String,
-        val primaryCurrencyConfirmed: Boolean,
         val mode: HeatmapMode,
         val selectedDayIso: String?,
         val selectedCurrency: String?,
@@ -468,8 +484,6 @@ class HomeViewModel @Inject constructor(
 
     private val heatmapViewInputs: Flow<HeatmapViewInputs> = combine(
         accountRepository.getAll(),
-        _primaryCurrency,
-        _primaryCurrencyConfirmed,
         _heatmapMode,
         _selectedDayIso,
         _selectedCurrency,
@@ -479,13 +493,11 @@ class HomeViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         HeatmapViewInputs(
             accounts = parts[0] as List<Account>,
-            primaryCurrency = parts[1] as String,
-            primaryCurrencyConfirmed = parts[2] as Boolean,
-            mode = parts[3] as HeatmapMode,
-            selectedDayIso = parts[4] as String?,
-            selectedCurrency = parts[5] as String?,
-            selectedMonthKey = parts[6] as String?,
-            selectedTransaction = parts[7] as Transaction?
+            mode = parts[1] as HeatmapMode,
+            selectedDayIso = parts[2] as String?,
+            selectedCurrency = parts[3] as String?,
+            selectedMonthKey = parts[4] as String?,
+            selectedTransaction = parts[5] as Transaction?
         )
     }
 
@@ -500,6 +512,11 @@ class HomeViewModel @Inject constructor(
         automaticProcessingPreferences.enabled,
         appFlowCoordinator.state,
         syncManager.manualOperationReservation,
+        processingConfigurationRepository.confirmedPrimaryCurrencyFlow,
+        smsReviewRepository.observeOpenCases(),
+        smsIngestionRepository.observePendingCandidateCount(),
+        _selectedUpgradeCurrency,
+        _primaryCurrencyError,
         heatmapViewInputs
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
@@ -515,10 +532,16 @@ class HomeViewModel @Inject constructor(
         val appFlowState = flows[8] as SlmAppFlowState
         val manualOperationStartPending =
             (flows[9] as ManualOperationReservation?) != null
-        val hmInputs = flows[10] as HeatmapViewInputs
-        val primaryCurrencyConfirmed = hmInputs.primaryCurrencyConfirmed
+        val confirmedPrimary = flows[10] as String?
+        @Suppress("UNCHECKED_CAST")
+        val openReviews = flows[11] as List<*>
+        val pendingAlertCount = flows[12] as Int
+        val selectedUpgradeCurrency = flows[13] as String
+        val primaryCurrencyError = flows[14] as String?
+        val hmInputs = flows[15] as HeatmapViewInputs
 
-        val periodDataMap = calculatePeriodData(txs)
+        val primaryCurrency = CurrencyFormatter.normalizeCode(confirmedPrimary, "INR")
+        val periodDataMap = buildHomePeriodData(txs, primaryCurrency)
         val device = deviceCapabilities.assessDevice()
         val currentSlm = resolveActiveSlmTier(context, modelStorage.modelDirectory, device)
         val allowDebugOverride = allowDebugEmulatorModelUpgrade(context)
@@ -601,7 +624,7 @@ class HomeViewModel @Inject constructor(
         )
         val heatmapState = CashFlowHeatmapMath.buildState(
             transactions = txs,
-            primaryCurrency = hmInputs.primaryCurrency,
+            primaryCurrency = primaryCurrency,
             selectedCurrency = hmInputs.selectedCurrency,
             mode = hmInputs.mode,
             selectedDayIso = hmInputs.selectedDayIso
@@ -611,11 +634,10 @@ class HomeViewModel @Inject constructor(
                 monthKey = monthKey,
                 transactions = txs,
                 accounts = hmInputs.accounts,
-                primaryCurrency = hmInputs.primaryCurrency,
+                primaryCurrency = primaryCurrency,
                 activeCurrency = heatmapState.activeCurrency
             )
         }
-
         HomeUiState(
             selectedPeriod = period,
             periodData = periodDataMap,
@@ -642,8 +664,12 @@ class HomeViewModel @Inject constructor(
             manualSmsOperationRunning = manualSmsOperationRunning,
             manualOperationStartPending = manualOperationStartPending,
             automaticProcessingEnabled = automaticProcessingEnabled,
-            primaryCurrency = hmInputs.primaryCurrency,
-            primaryCurrencyConfirmed = primaryCurrencyConfirmed,
+            openReviewCount = openReviews.size,
+            primaryCurrency = primaryCurrency,
+            primaryCurrencyConfirmed = confirmedPrimary != null,
+            selectedUpgradeCurrency = selectedUpgradeCurrency,
+            pendingAlertCount = pendingAlertCount,
+            primaryCurrencyError = primaryCurrencyError,
             heatmapState = heatmapState,
             monthlyStatement = monthlyStatement,
             selectedTransaction = hmInputs.selectedTransaction,
@@ -819,6 +845,29 @@ class HomeViewModel @Inject constructor(
                 _selectedTransaction.value = null
             }
             onResult(deleted)
+        }
+    }
+
+    fun selectUpgradePrimaryCurrency(currency: String) {
+        val normalized = currency.trim().uppercase()
+        if (normalized !in ProcessingConfigurationRepository.SUPPORTED) return
+        _selectedUpgradeCurrency.value = normalized
+        _primaryCurrencyError.value = null
+    }
+
+    fun confirmUpgradePrimaryCurrency() {
+        viewModelScope.launch {
+            runCatching {
+                processingConfigurationRepository.confirmPrimaryCurrency(
+                    _selectedUpgradeCurrency.value
+                )
+                smsWorkScheduler.reconcilePendingAutomaticWork()
+            }.onSuccess {
+                _primaryCurrencyError.value = null
+            }.onFailure {
+                _primaryCurrencyError.value =
+                    "Primary currency could not be saved locally."
+            }
         }
     }
 
@@ -1000,9 +1049,6 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refreshPermissionHealth() {
-        val confirmed = processingConfigurationRepository.confirmedPrimaryCurrency()
-        _primaryCurrency.value = confirmed ?: "INR"
-        _primaryCurrencyConfirmed.value = confirmed != null
         reconcilePreparedModelAvailability()
         reconcileSmsPermission(smsRepository.hasPermissions())
     }
@@ -1188,106 +1234,6 @@ class HomeViewModel @Inject constructor(
         )
     }
 
-    private fun calculatePeriodData(txs: List<Transaction>): Map<String, PeriodData> {
-        // Date timestamps
-        val now = System.currentTimeMillis()
-
-        // 1. Today calculations
-        val calendar = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val todayStart = calendar.timeInMillis
-        val yesterdayStart = todayStart - 24 * 60 * 60 * 1000L
-        val yesterdayEnd = todayStart - 1
-
-        val todayDebits = txs.filter { it.date >= todayStart && it.type == TransactionType.DEBIT }
-        val todayAmount = todayDebits.sumOf { it.amount }
-        val todayCount = todayDebits.size
-        val yesterdayAmount = txs.filter { it.date in yesterdayStart..yesterdayEnd && it.type == TransactionType.DEBIT }.sumOf { it.amount }
-        
-        val todayComparison = spendingComparison(
-            currentAmount = todayAmount,
-            previousAmount = yesterdayAmount,
-            previousPeriodLabel = "yesterday"
-        )
-
-        // 2. Week calculations (Start of current week, e.g. Monday)
-        val weekCal = Calendar.getInstance()
-        weekCal.set(Calendar.HOUR_OF_DAY, 0)
-        weekCal.set(Calendar.MINUTE, 0)
-        weekCal.set(Calendar.SECOND, 0)
-        weekCal.set(Calendar.MILLISECOND, 0)
-        // Set to Monday of this week
-        val currentDayOfWeek = weekCal.get(Calendar.DAY_OF_WEEK)
-        val daysDiff = if (currentDayOfWeek == Calendar.SUNDAY) -6 else Calendar.MONDAY - currentDayOfWeek
-        weekCal.add(Calendar.DAY_OF_YEAR, daysDiff)
-        val thisWeekStart = weekCal.timeInMillis
-        val lastWeekStart = thisWeekStart - 7 * 24 * 60 * 60 * 1000L
-        val lastWeekEnd = thisWeekStart - 1
-
-        val thisWeekDebits = txs.filter { it.date >= thisWeekStart && it.type == TransactionType.DEBIT }
-        val thisWeekAmount = thisWeekDebits.sumOf { it.amount }
-        val thisWeekCount = thisWeekDebits.size
-        val lastWeekAmount = txs.filter { it.date in lastWeekStart..lastWeekEnd && it.type == TransactionType.DEBIT }.sumOf { it.amount }
-
-        val weekComparison = spendingComparison(
-            currentAmount = thisWeekAmount,
-            previousAmount = lastWeekAmount,
-            previousPeriodLabel = "last week"
-        )
-
-        // 3. Month calculations
-        val monthCal = Calendar.getInstance().apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val thisMonthStart = monthCal.timeInMillis
-        monthCal.add(Calendar.MONTH, -1)
-        val lastMonthStart = monthCal.timeInMillis
-        val lastMonthEnd = thisMonthStart - 1
-
-        val thisMonthDebits = txs.filter { it.date >= thisMonthStart && it.type == TransactionType.DEBIT }
-        val thisMonthAmount = thisMonthDebits.sumOf { it.amount }
-        val thisMonthCount = thisMonthDebits.size
-        val lastMonthAmount = txs.filter { it.date in lastMonthStart..lastMonthEnd && it.type == TransactionType.DEBIT }.sumOf { it.amount }
-
-        val monthComparison = spendingComparison(
-            currentAmount = thisMonthAmount,
-            previousAmount = lastMonthAmount,
-            previousPeriodLabel = "last month"
-        )
-
-        return mapOf(
-            "Day" to PeriodData(
-                amount = todayAmount,
-                txnCount = todayCount,
-                deltaDir = todayComparison.direction,
-                deltaLabel = todayComparison.label,
-                recent = todayDebits.take(5)
-            ),
-            "Week" to PeriodData(
-                amount = thisWeekAmount,
-                txnCount = thisWeekCount,
-                deltaDir = weekComparison.direction,
-                deltaLabel = weekComparison.label,
-                recent = thisWeekDebits.take(5)
-            ),
-            "Month" to PeriodData(
-                amount = thisMonthAmount,
-                txnCount = thisMonthCount,
-                deltaDir = monthComparison.direction,
-                deltaLabel = monthComparison.label,
-                recent = thisMonthDebits.take(5)
-            )
-        )
-    }
-
     fun getFilterLogs(item: SyncSmsItem): List<String> {
         if (!item.hasDiagnosticSourceEvidence()) {
             return listOf(SOURCE_EVIDENCE_UNAVAILABLE)
@@ -1340,7 +1286,8 @@ class HomeViewModel @Inject constructor(
         const val SOURCE_EVIDENCE_UNAVAILABLE =
             "Source evidence is unavailable after terminal processing."
         const val DECISION_TRACE_MESSAGE =
-            "The legacy extraction prompt is no longer used. Open Saved alert reviews to inspect the durable Decision Trace."
+            "Contract: ${SmsContractAssets.RELEASE_ID} (${SmsContractAssets.PROCESSING_RESULT_CONTRACT}). " +
+                "Open Saved alert reviews to inspect the durable Decision Trace."
         const val APP_SETTINGS = ".app_settings"
         const val KEY_SELECTED_SLM_ID = "selected_slm_id"
     }
@@ -1372,6 +1319,109 @@ internal fun unfinishedModelUpgradeTarget(
             state.step != OnboardingStep.COMPLETED
     }
 
+internal fun buildHomePeriodData(
+    txs: List<Transaction>,
+    primaryCurrency: String,
+    nowMillis: Long = System.currentTimeMillis()
+): Map<String, PeriodData> {
+    val normalizedPrimary = CurrencyFormatter.normalizeCode(primaryCurrency, "INR")
+
+    fun buildForWindow(
+        currentStart: Long,
+        previousStart: Long,
+        previousEnd: Long,
+        previousLabel: String
+    ): PeriodData {
+        val currentDebits = txs.filter {
+            it.date >= currentStart && it.type == TransactionType.DEBIT
+        }
+        val previousDebits = txs.filter {
+            it.date in previousStart..previousEnd && it.type == TransactionType.DEBIT
+        }
+        val groupedCurrent = currentDebits.groupBy {
+            CurrencyFormatter.normalizeCode(it.currencyCode, normalizedPrimary)
+        }
+        val sortedTotals = groupedCurrent.entries
+            .map { (code, list) ->
+                PeriodCurrencyTotal(
+                    currencyCode = code,
+                    amount = list.sumOf { it.amount },
+                    txnCount = list.size
+                )
+            }
+            .sortedWith(
+                compareByDescending<PeriodCurrencyTotal> { it.txnCount }
+                    .thenBy { it.currencyCode }
+            )
+        val hero = sortedTotals.firstOrNull { it.currencyCode == normalizedPrimary }
+            ?: sortedTotals.firstOrNull()
+            ?: PeriodCurrencyTotal(currencyCode = normalizedPrimary, amount = 0.0, txnCount = 0)
+        val secondary = sortedTotals.filter { it.currencyCode != hero.currencyCode }
+        val previousHeroAmount = previousDebits
+            .filter { CurrencyFormatter.normalizeCode(it.currencyCode, normalizedPrimary) == hero.currencyCode }
+            .sumOf { it.amount }
+        val comparison = spendingComparison(
+            currentAmount = hero.amount,
+            previousAmount = previousHeroAmount,
+            previousPeriodLabel = previousLabel,
+            currencyCode = hero.currencyCode
+        )
+        return PeriodData(
+            amount = hero.amount,
+            currencyCode = hero.currencyCode,
+            txnCount = currentDebits.size,
+            deltaDir = comparison.direction,
+            deltaLabel = comparison.label,
+            recent = currentDebits.take(5),
+            secondaryCurrencies = secondary
+        )
+    }
+
+    val dayCal = Calendar.getInstance().apply {
+        timeInMillis = nowMillis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val todayStart = dayCal.timeInMillis
+    val yesterdayStart = todayStart - 24 * 60 * 60 * 1000L
+    val yesterdayEnd = todayStart - 1
+
+    val weekCal = Calendar.getInstance().apply {
+        timeInMillis = nowMillis
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+        val currentDayOfWeek = get(Calendar.DAY_OF_WEEK)
+        val daysDiff = if (currentDayOfWeek == Calendar.SUNDAY) -6 else Calendar.MONDAY - currentDayOfWeek
+        add(Calendar.DAY_OF_YEAR, daysDiff)
+    }
+    val thisWeekStart = weekCal.timeInMillis
+    val lastWeekStart = thisWeekStart - 7 * 24 * 60 * 60 * 1000L
+    val lastWeekEnd = thisWeekStart - 1
+
+    val monthCal = Calendar.getInstance().apply {
+        timeInMillis = nowMillis
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val thisMonthStart = monthCal.timeInMillis
+    monthCal.add(Calendar.MONTH, -1)
+    val lastMonthStart = monthCal.timeInMillis
+    val lastMonthEnd = thisMonthStart - 1
+
+    return mapOf(
+        "Day" to buildForWindow(todayStart, yesterdayStart, yesterdayEnd, "yesterday"),
+        "Week" to buildForWindow(thisWeekStart, lastWeekStart, lastWeekEnd, "last week"),
+        "Month" to buildForWindow(thisMonthStart, lastMonthStart, lastMonthEnd, "last month")
+    )
+}
+
 internal data class SpendingComparison(
     val direction: String,
     val label: String
@@ -1380,7 +1430,8 @@ internal data class SpendingComparison(
 internal fun spendingComparison(
     currentAmount: Double,
     previousAmount: Double,
-    previousPeriodLabel: String
+    previousPeriodLabel: String,
+    currencyCode: String = "INR"
 ): SpendingComparison {
     val delta = currentAmount - previousAmount
     if (kotlin.math.abs(delta) < 0.005) {
@@ -1394,10 +1445,13 @@ internal fun spendingComparison(
         )
     }
     val direction = if (delta > 0) "more" else "less"
+    val formattedDelta = CurrencyFormatter.formatAmount(
+        amount = kotlin.math.abs(delta),
+        currencyCode = currencyCode,
+        showDecimals = false
+    )
     return SpendingComparison(
         direction = direction,
-        label =
-            "₹${String.format("%,.0f", kotlin.math.abs(delta))} " +
-                "$direction than $previousPeriodLabel"
+        label = "$formattedDelta $direction than $previousPeriodLabel"
     )
 }

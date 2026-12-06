@@ -1,5 +1,7 @@
 package com.pocketfinancer.pipeline.sms
 
+import java.util.regex.Pattern
+
 /**
  * Pure, deterministic, strictly fail-open SMS prefilter (`sms-prefilter/1`).
  *
@@ -24,58 +26,78 @@ object SmsPrefilter {
         val traceReasonCode: String get() = "prefilter_$reason"
     }
 
-    private val FLAGS = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    // Android ART (ICU4C) throws IllegalArgumentException for Pattern.UNICODE_CHARACTER_CLASS.
+    // Use UNICODE_CASE with explicit Unicode classes (\p{Nd}, \p{L}, \p{Z}) so JVM and ART match identically.
+    private fun unicodeRegex(pattern: String): Regex =
+        Pattern.compile(
+            pattern.replace("""\s""", """[\s\p{Z}]"""),
+            Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE or Pattern.DOTALL
+        ).toRegex()
 
-    private val HAS_DIGIT = Regex("""\d""")
+    private val HAS_DIGIT = Pattern.compile("""\p{Nd}""").toRegex()
 
-    private val FUTURE_OR_CONDITIONAL = Regex(
-        """(?:\b(?:once\s+approved|on\s+approving\s+the\s+request)\b[^.!?\n]*|\b(?:will|shall|may|might|would|should|scheduled\s+to|set\s+to|about\s+to|going\s+to|yet\s+to|not(?:\s+been)?)\s+(?:be\s+)?(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|charged)\b)""",
-        FLAGS
+    private val FUTURE_OR_CONDITIONAL = unicodeRegex(
+        """(?:\b(?:once\s+approved|on\s+approving\s+the\s+request)\b[^.!?\n]*|\b(?:will|shall|may|might|would|should|scheduled\s+to|set\s+to|about\s+to|going\s+to|yet\s+to|not(?:\s+been)?)\s+(?:be\s+)?(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|charged|paid|purchased)\b)"""
     )
 
-    private val COMPLETED_GUARD = Regex(
-        """\b(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|autopaid|auto-?debited|sent\s+(?:rs|inr|₹)|money\s+transfer|payment\s+of\s+(?:rs\.?|inr|₹).*(?:successful|received)|transaction\s+of\s+(?:rs\.?|inr|₹).*successful|has\s+been\s+received|received\s+towards|without\s+otp|txn\s+(?:rs\.?|inr|₹))\b""",
-        FLAGS
+    private const val CURRENCY_CODE_WORD = """(?<![a-z])(?:inr|usd|eur|gbp|aed|sgd|aud|cad|jpy|chf)(?![a-z])"""
+    private const val RS_OR_INR = """(?:(?<![a-z])(?:rs\.?|inr)(?![a-z])|₹)"""
+
+    private val COMPLETED_GUARD = unicodeRegex(
+        """(?:\b(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|paid|charged|purchased|autopaid|auto-?debited|money\s+transfer|has\s+been\s+received|received\s+towards|without\s+otp)\b|\b(?:sent|txn)\s+${RS_OR_INR}|\bpayment\s+of\s+${RS_OR_INR}.*\b(?:successful|received)\b|\btransaction\s+of\s+${RS_OR_INR}.*\bsuccessful\b)"""
     )
 
-    private val GAMING_PROMO = Regex(
-        """\b(?:rummy|my11circle|dream11|junglee\s*rummy|mpl\s*pro|winzo)\b""",
-        FLAGS
+    private val GAMING_PROMO = unicodeRegex(
+        """\b(?:rummy|my11circle|dream11|junglee\s*rummy|mpl\s*pro|winzo)\b"""
     )
 
-    private val COLLECT_OR_MANDATE_REQUEST = Regex(
-        """(?:\bhas\s+requested\s+(?:rs\.?|inr|₹|money)\b|\bonce\s+approved,?\s*(?:money|the\s+amount)\s+will\s+be\s+debited\b|\bon\s+approving\s+the\s+request\b|\bupi[- ]mandate\s+request\b|\bcollect\s+request\b)""",
-        FLAGS
+    private val GAMING_SPAM_CUE = unicodeRegex(
+        """\b(?:bonus|win(?:ning)?|download|play|free|claim|offer|prize|jackpot)\b"""
     )
 
-    private val OTP_VERIFICATION = Regex(
-        """(?:\b(?:otp|one[- ]time[- ]password|verification\s+code|security\s+code|login\s+code|auth(?:entication)?\s+code)\b.*\b(?:is|for|:)\b|\b\d{4,8}\b\s+is\s+(?:your|the)\s+(?:otp|one[- ]time[- ]password|verification\s+code|security\s+code|secret\s+code|pin|mpin)|\botp\s*(?:is|:|-)\s*\d{4,8}\b|\buse\s+(?:otp\s*)?\d{4,8}\s+(?:as|to)\b)""",
-        FLAGS
+    private val DEBIT_COMPLETED = unicodeRegex(
+        """\b(?:debited|spent|deducted|withdrawn|paid|charged|purchased|autopaid|auto-?debited)\b"""
     )
 
-    private val TELECOM_NOTICE = Regex(
-        """(?:\bdaily\s+data\s+quota\s+used\b|\bhigh[- ]speed\s+data\b|\bplan\s+has\s+expired\b|प्लॅन\s+(?:समाप्त|लवकरच)|कॉलरट्यून्स|\bvi\s+super\s+hour\b|\bvi\s+exclusive\b|\bbinge\s+all\s+night\b|\bcaller\s*tune\b|\bmissed\s+call\s+alert\b|\brecharge\s+(?:now|today|with\s+rs|your\s+(?:jio|vi|airtel))\b|\bunlimited\s+pack\b.*\bexpir)""",
-        FLAGS
+    private val COLLECT_OR_MANDATE_REQUEST = unicodeRegex(
+        """(?:\bhas\s+requested\s+(?:(?<![a-z])(?:rs\.?|inr)(?![a-z])|₹|\bmoney\b)|\bonce\s+approved,?\s*(?:money|the\s+amount)\s+will\s+be\s+debited\b|\bon\s+approving\s+the\s+request\b|\bupi[- ]mandate\s+request\b|\bcollect\s+request\b)"""
     )
 
-    private val BROKERAGE_EOD_REPORT = Regex(
-        """(?:\breported\s+your\s+fund\s+bal(?:ance)?\b|\byour\s+traded\s+value\s+for\b.*national\s+stock\s+exchange|\btotal\s+amount\s+payable\s+to\s+you\s+at\s+the\s+end\s+of\s+date\b)""",
-        FLAGS
+    private const val OTP_SAME_SENTENCE_160 = """(?:\.(?!\s+[a-z])|[^.!?]){0,160}?"""
+    private const val OTP_SAME_SENTENCE_80 = """(?:\.(?!\s+[a-z])|[^.!?]){0,80}?"""
+    private const val OTP_KEYWORD =
+        """\b(?:otp|one[- ]time[- ]password|verification\s+code|security\s+code|login\s+code|auth(?:entication)?\s+code)\b"""
+
+    private const val OTP_DIGITS = """(?<![\p{L}\p{Nd}_])\p{Nd}{4,8}(?![\p{L}\p{Nd}_])"""
+
+    private val OTP_VERIFICATION = unicodeRegex(
+        """(?:${OTP_KEYWORD}${OTP_SAME_SENTENCE_160}(?:\b(?:is|for)\b|:)${OTP_SAME_SENTENCE_80}${OTP_DIGITS}|${OTP_KEYWORD}${OTP_SAME_SENTENCE_80}${OTP_DIGITS}${OTP_SAME_SENTENCE_80}(?:\b(?:is|for)\b|:)|${OTP_DIGITS}\s+is\s+(?:(?:your|the)\s+)?(?:otp|one[- ]time[- ]password|verification\s+code|security\s+code|secret\s+code|pin|mpin)\b|\botp\s*(?:is|:|-)\s*${OTP_DIGITS}|\buse\s+(?:otp\s*)?\p{Nd}{4,8}\s+(?:as|to)\b)"""
     )
 
-    private val FINANCIAL_CUE = Regex(
-        """(?:rs\.?|inr|₹|usd|\$|eur|€|gbp|£|aed|sgd|aud|cad|jpy|¥|\b(?:bank|a/c|acct|account|card|upi|vpa|neft|imps|rtgs|wallet|paytm|phonepe|gpay|simpl|slice|onecard|cred|apay|amazon\s*pay|debited|credited|spent|paid|deducted|withdrawn|deposited|transferred|received|refund|reversed|txn|transaction|payment|bill|emi|mandate|autopay|balance|salary|dividend|sip|redemption|payout)\b)""",
-        FLAGS
+    private val TELECOM_NOTICE = unicodeRegex(
+        """(?:\bdaily\s+data\s+quota\s+used\b|\bhigh[- ]speed\s+data\b|\bplan\s+has\s+expired\b|प्लॅन\s+(?:समाप्त|लवकरच)|कॉलरट्यून्स|\bvi\s+super\s+hour\b|\bvi\s+exclusive\b|\bbinge\s+all\s+night\b|\bcaller\s*tune\b|\bmissed\s+call\s+alert\b|\brecharge\s+(?:now|today|with\s+rs|your\s+(?:jio|vi|airtel))\b|\bunlimited\s+pack\b.*\bexpir)"""
+    )
+
+    private val BROKERAGE_EOD_REPORT = unicodeRegex(
+        """(?:\breported\s+your\s+fund\s+bal(?:ance)?\b|\byour\s+traded\s+value\s+for\b.*national\s+stock\s+exchange|\btotal\s+amount\s+payable\s+to\s+you\s+at\s+the\s+end\s+of\s+date\b)"""
+    )
+
+    private val FINANCIAL_CUE = unicodeRegex(
+        """(?:(?<![a-z])rs\.?(?![a-z])|${CURRENCY_CODE_WORD}|\brupees?\b|₹|\$|€|£|¥|\b(?:bank|a/c|acct|account|card|upi|vpa|neft|imps|rtgs|wallet|paytm|phonepe|gpay|simpl|slice|onecard|cred|apay|amazon\s*pay|debited|credited|spent|paid|charged|purchase|purchased|deducted|withdrawn|deposited|transferred|received|refund|reversed|txn|transaction|payment|bill|emi|mandate|autopay|balance|salary|dividend|sip|redemption|payout)\b)"""
     )
 
     fun evaluate(body: String): Result {
         if (body.isBlank()) return Result(Decision.EXCLUDE, "empty")
         if (!HAS_DIGIT.containsMatchIn(body)) return Result(Decision.EXCLUDE, "no_digits")
-        if (GAMING_PROMO.containsMatchIn(body)) return Result(Decision.EXCLUDE, "gaming_promo")
 
-        val hasCompleted = COMPLETED_GUARD.containsMatchIn(
-            FUTURE_OR_CONDITIONAL.replace(body, " ")
-        )
+        val sanitized = FUTURE_OR_CONDITIONAL.replace(body, " ")
+        val hasCompleted = COMPLETED_GUARD.containsMatchIn(sanitized)
+        if (
+            GAMING_PROMO.containsMatchIn(body) &&
+            (!hasCompleted || (GAMING_SPAM_CUE.containsMatchIn(body) && !DEBIT_COMPLETED.containsMatchIn(sanitized)))
+        ) {
+            return Result(Decision.EXCLUDE, "gaming_promo")
+        }
         if (!hasCompleted && COLLECT_OR_MANDATE_REQUEST.containsMatchIn(body)) {
             return Result(Decision.EXCLUDE, "collect_or_mandate_request")
         }

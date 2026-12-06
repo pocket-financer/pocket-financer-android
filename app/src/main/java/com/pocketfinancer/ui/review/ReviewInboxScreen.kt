@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,10 +20,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -42,10 +45,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pocketfinancer.ui.theme.AppTypography
 import com.pocketfinancer.ui.theme.DirectionBRadii
 import com.pocketfinancer.ui.theme.PocketFinancerTheme
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun ReviewInboxScreen(
     onOpenReview: (String) -> Unit,
+    onNavigateBack: () -> Unit = {},
     viewModel: ReviewViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -53,6 +59,7 @@ fun ReviewInboxScreen(
     LaunchedEffect(Unit) { viewModel.loadInbox() }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = colors.canvas,
         topBar = {
             Column(
@@ -60,21 +67,31 @@ fun ReviewInboxScreen(
                     .fillMaxWidth()
                     .background(colors.canvas)
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Needs Review",
-                        color = colors.inkPrimary,
-                        style = AppTypography.titleSmallBold.copy(fontSize = 17.sp)
-                    )
-                    Text(
-                        text = "SAVED ALERTS AWAITING GROUNDING",
-                        color = colors.inkMuted,
-                        style = AppTypography.eyebrow
-                    )
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = colors.inkPrimary
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Needs Review",
+                            color = colors.inkPrimary,
+                            style = AppTypography.titleSmallBold.copy(fontSize = 17.sp)
+                        )
+                        Text(
+                            text = "SAVED ALERTS AWAITING GROUNDING",
+                            color = colors.inkMuted,
+                            style = AppTypography.eyebrow
+                        )
+                    }
                 }
                 HorizontalDivider(
                     thickness = DirectionBRadii.hairline,
@@ -84,7 +101,7 @@ fun ReviewInboxScreen(
         }
     ) { padding ->
         when {
-            state.loading -> Column(
+            state.loading && state.inboxItems.isEmpty() -> Column(
                 Modifier
                     .fillMaxSize()
                     .padding(padding),
@@ -101,7 +118,7 @@ fun ReviewInboxScreen(
                 color = colors.vermilion,
                 style = MaterialTheme.typography.bodyMedium
             )
-            state.cases.isEmpty() -> Box(
+            state.inboxItems.isEmpty() -> Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
@@ -121,11 +138,17 @@ fun ReviewInboxScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(state.cases, key = { it.id }) { review ->
-                    val reasons = review.reasonCodesJson
-                        .replace("\",\"", " · ")
-                        .trim('[', ']', '\"')
-                        .replace('_', ' ')
+                items(state.inboxItems, key = { it.reviewCase.id }) { item ->
+                    val review = item.reviewCase
+                    val headline = item.counterparty?.takeIf { it.isNotBlank() }
+                        ?: item.sender.takeIf { it.isNotBlank() }
+                        ?: "Saved alert"
+                    val formattedTime = DateFormat.getDateTimeInstance(
+                        DateFormat.SHORT,
+                        DateFormat.SHORT
+                    ).format(Date(item.receiptTimestampEpochMs))
+                    val reason = reviewReasonSummary(review.reasonCodesJson)
+                    val amountText = formatInboxItemAmount(item, state.primaryCurrency)
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -155,7 +178,7 @@ fun ReviewInboxScreen(
                                 )
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = "Alert needs review · rev ${review.revision}",
+                                        text = headline,
                                         color = colors.inkPrimary,
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             fontWeight = FontWeight.SemiBold
@@ -164,7 +187,14 @@ fun ReviewInboxScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = reasons.ifBlank { "Tap words in source SMS to ground" },
+                                        text = reason,
+                                        color = colors.inkMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${item.sender.ifBlank { "Saved alert" }} · $formattedTime",
                                         color = colors.inkMuted,
                                         style = AppTypography.timestamp,
                                         maxLines = 1,
@@ -172,7 +202,20 @@ fun ReviewInboxScreen(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            if (amountText != null) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = amountText,
+                                    color = if (item.direction == "credit") {
+                                        colors.green
+                                    } else {
+                                        colors.inkPrimary
+                                    },
+                                    style = AppTypography.amountCompact,
+                                    maxLines = 1
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Rounded.ChevronRight,
                                 contentDescription = null,

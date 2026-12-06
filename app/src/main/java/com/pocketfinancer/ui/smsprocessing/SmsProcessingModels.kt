@@ -186,8 +186,10 @@ fun HomeSyncState.smsPipelineCardItem(): SyncSmsItem? = when (status) {
             ?: queue.lastOrNull {
                 !it.status.isLedgerVerifiedSuccess() &&
                     it.status != "filtered_out" &&
+                    it.status != "retained_review" &&
                     it.status != "error"
             }
+            ?: queue.lastOrNull { it.status == "retained_review" }
             ?: queue.lastOrNull()
     }
 }
@@ -395,16 +397,19 @@ private fun HomeSyncState.completedManualCardModel(
     val saved = queue.count { it.status == "synced" }
     val alreadySaved = queue.count { it.status == "already_saved" }
     val skipped = queue.count { it.status == "filtered_out" }
+    val retainedReview = queue.count { it.status == "retained_review" }
     val failed = queue.count { it.status == "error" }
     val incomplete = queue.count {
         !it.status.isLedgerVerifiedSuccess() &&
             it.status != "filtered_out" &&
+            it.status != "retained_review" &&
             it.status != "error"
     }
     val hasIssues = failed > 0 || incomplete > 0
     val counts = buildList {
         if (saved > 0) add("$saved saved")
         if (alreadySaved > 0) add("$alreadySaved already saved")
+        if (retainedReview > 0) add("$retainedReview for review")
         if (skipped > 0) add("$skipped skipped")
         if (failed > 0) add("$failed failed")
         if (incomplete > 0) add("$incomplete incomplete")
@@ -413,12 +418,17 @@ private fun HomeSyncState.completedManualCardModel(
     val result = when (item.status) {
         "synced" -> "Saved to transaction ledger"
         "already_saved" -> "Already verified in transaction ledger"
+        "retained_review" -> "Saved for your review"
         "filtered_out" -> "Skipped — no transaction found"
         "error" -> "Processing needs attention"
         "pending", "syncing" -> "Sync ended before processing"
         else -> "Result unavailable"
     }
-    val title = if (hasIssues) "Sync finished with issues" else "Sync complete"
+    val title = when {
+        hasIssues -> "Sync finished with issues"
+        retainedReview > 0 -> "Sync complete · review needed"
+        else -> "Sync complete"
+    }
 
     return SmsPipelineCardUiModel(
         target = SmsProcessingTarget.ManualResult(item.id),
@@ -426,7 +436,11 @@ private fun HomeSyncState.completedManualCardModel(
         tone = if (hasIssues) SmsPipelineTone.ISSUE else SmsPipelineTone.SUCCESS,
         title = title,
         detail = detail,
-        badge = if (hasIssues) "REVIEW" else "DONE",
+        badge = when {
+            hasIssues -> "ISSUE"
+            retainedReview > 0 -> "REVIEW"
+            else -> "DONE"
+        },
         source = if (item.hasDiagnosticSourceEvidence()) {
             SmsSourcePreview.Message(item.sender, item.body)
         } else {

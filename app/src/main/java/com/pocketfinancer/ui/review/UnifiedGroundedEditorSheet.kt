@@ -159,6 +159,8 @@ fun UnifiedGroundedEditorContent(
     onPrimaryAction: () -> Unit,
     onClose: (() -> Unit)? = null,
     showHeaderClose: Boolean = onClose != null,
+    primaryActionTestTag: String = "grounded-editor-primary",
+    extraBannerContent: (@Composable () -> Unit)? = null,
     extraFooterContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -257,6 +259,8 @@ fun UnifiedGroundedEditorContent(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 )
             }
+
+            extraBannerContent?.invoke()
 
             // ── Step 1: 2x2 Field Selector Switches ──
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -519,7 +523,7 @@ fun UnifiedGroundedEditorContent(
                             role = Role.Button,
                             onClick = onPrimaryAction
                         )
-                        .testTag("grounded-editor-primary"),
+                        .testTag(primaryActionTestTag),
                     color = colors.inkPrimary,
                     shape = RoundedCornerShape(DirectionBRadii.row),
                     tonalElevation = 0.dp,

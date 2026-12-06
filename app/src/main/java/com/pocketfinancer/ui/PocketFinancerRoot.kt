@@ -233,21 +233,20 @@ private fun PocketFinancerMainShell(
             }
             composable(Screen.Settings.route) { SettingsScreen() }
             composable(Screen.Reviews.route) {
-                ReviewInboxScreen(onOpenReview = { reviewCaseId ->
-                    navController.navigate(Screen.ReviewDetail.route(reviewCaseId))
-                })
+                ReviewInboxScreen(
+                    onOpenReview = { reviewCaseId ->
+                        navController.navigate(Screen.ReviewDetail.route(reviewCaseId))
+                    },
+                    onNavigateBack = { navController.popBackStack() }
+                )
             }
             composable(Screen.ReviewDetail.route) { entry ->
                 val reviewCaseId = entry.arguments?.getString("reviewCaseId")
                 if (reviewCaseId != null) {
                     ReviewDetailScreen(
                         reviewCaseId = reviewCaseId,
-                        onFinished = {
-                            navController.navigate(Screen.Transactions.route) {
-                                popUpTo(navController.graph.findStartDestination().id)
-                                launchSingleTop = true
-                            }
-                        }
+                        onNavigateBack = { navController.popBackStack() },
+                        onFinished = { navController.popBackStack() }
                     )
                 }
             }

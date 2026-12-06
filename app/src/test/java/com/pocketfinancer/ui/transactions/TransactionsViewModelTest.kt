@@ -3,11 +3,13 @@ package com.pocketfinancer.ui.transactions
 import android.content.Context
 import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
+import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
 import com.pocketfinancer.data.model.Account
 import com.pocketfinancer.data.model.SmsSourceIdentity
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
 import com.pocketfinancer.data.repository.AccountRepository
+import com.pocketfinancer.data.repository.SmsReviewInboxItem
 import com.pocketfinancer.data.repository.SmsReviewRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.inference.SlmRuntimeOwner
@@ -205,6 +207,62 @@ class TransactionsViewModelTest {
             viewModel.getSlmPrompt(scrubbed)
         )
     }
+
+    @Test
+    fun `transactions view model observes review inbox items and active operations reactively`() =
+        runTest(testDispatcher) {
+            val activeOpsFlow = MutableStateFlow<List<SmsProcessingOperationEntity>>(emptyList())
+            val inboxItemsFlow = MutableStateFlow<List<SmsReviewInboxItem>>(emptyList())
+            val reviewRepo = mockk<SmsReviewRepository>()
+            every { reviewRepo.observeActiveOperations() } returns activeOpsFlow
+            every { reviewRepo.observeOpenInboxItems() } returns inboxItemsFlow
+
+            val accountRepo = mockk<AccountRepository>()
+            every { accountRepo.getAll() } returns MutableStateFlow(emptyList())
+            val txRepo = mockk<TransactionRepository>()
+            every { txRepo.getAllByDateDesc() } returns MutableStateFlow(emptyList())
+            val syncManager = mockk<HomeSyncManager>(relaxed = true)
+            every { syncManager.syncState } returns MutableStateFlow(HomeSyncState())
+            val onboardingSyncManager = mockk<OnboardingSyncManager>(relaxed = true)
+            every { onboardingSyncManager.syncState } returns MutableStateFlow(
+                OnboardingSyncManager.OnboardingSyncState()
+            )
+            val automaticStore = mockk<AutomaticSmsProcessingActivityStore>(relaxed = true)
+            every { automaticStore.activity } returns MutableStateFlow(null)
+
+            val viewModel = TransactionsViewModel(
+                context = mockk<Context>(relaxed = true),
+                transactionRepository = txRepo,
+                accountRepository = accountRepo,
+                syncManager = syncManager,
+                onboardingSyncManager = onboardingSyncManager,
+                automaticSmsProcessingActivityStore = automaticStore,
+                appFlowCoordinator = SlmAppFlowCoordinator(),
+                smsReviewRepository = reviewRepo
+            )
+            val collector = backgroundScope.launch { viewModel.uiState.collect() }
+            runCurrent()
+            assertTrue(viewModel.uiState.value.reviewInboxItems.isEmpty())
+
+            val reviewCase = mockk<SmsReviewCaseEntity>(relaxed = true)
+            every { reviewCase.id } returns "rev-live-1"
+            inboxItemsFlow.value = listOf(
+                SmsReviewInboxItem(
+                    reviewCase = reviewCase,
+                    sender = "AX-HDFCBK",
+                    receiptTimestampEpochMs = 2_000L,
+                    direction = "debit",
+                    amountMinorUnits = 50_000L,
+                    currency = "INR",
+                    counterparty = "Swiggy"
+                )
+            )
+            runCurrent()
+
+            assertEquals(1, viewModel.uiState.value.reviewInboxItems.size)
+            assertEquals("rev-live-1", viewModel.uiState.value.reviewCases.single().id)
+            collector.cancel()
+        }
 
     @Test
     fun `suppresses room processing operation matching active manual telemetry while preserving distinct queued ops`() =
@@ -441,10 +499,8 @@ class TransactionsViewModelTest {
         val automaticStore = mockk<AutomaticSmsProcessingActivityStore>(relaxed = true)
         every { automaticStore.activity } returns automaticActivityFlow
         val reviewRepo = mockk<SmsReviewRepository>()
-        coEvery { reviewRepo.activeOperations() } returns activeOperationsFlow.value
-        coEvery { reviewRepo.openCases() } returns emptyList()
         every { reviewRepo.observeActiveOperations() } returns activeOperationsFlow
-        every { reviewRepo.observeOpenCases() } returns MutableStateFlow(emptyList())
+        every { reviewRepo.observeOpenInboxItems() } returns MutableStateFlow(emptyList())
 
         return TransactionsViewModel(
             context = mockk<Context>(relaxed = true),

@@ -24,7 +24,6 @@ import com.pocketfinancer.inference.SlmRuntimeOwner
 import com.pocketfinancer.inference.SlmRuntimePhase
 import com.pocketfinancer.inference.SlmRuntimeState
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
-import com.pocketfinancer.pipeline.PipelineService
 import com.pocketfinancer.pipeline.SlmProcessingPreferences
 import com.pocketfinancer.pipeline.SmsWorkController
 import com.pocketfinancer.sms.SmsWorkScheduler
@@ -503,66 +502,14 @@ class SettingsViewModelTest {
         }
 
     @Test
-    fun `test SMS uses grounded direct pipeline and never reads legacy grammar`() =
+    fun `settings never constructs synthetic test SMS or writes to transaction repository`() =
         runTest(dispatcher) {
-            val fixture = fixture(gbnfInitiallyEnabled = false, modelLoaded = true)
-            coEvery {
-                fixture.runtime.acquire(SlmRuntimeOwner.SETTINGS_TEST, fixture.spec)
-            } returns fixture.lease
-            coEvery {
-                fixture.pipelineService.processSingle(any(), fixture.lease, any(), "diagnostic")
-            } returns PipelineService.ProcessingResult.Skipped(
-                PipelineService.SkipReason.RETAINED_FOR_REVIEW
-            )
-            coEvery { fixture.lease.release() } returns Unit
-
-            val viewModel = fixture.createViewModel()
-            runCurrent()
-            viewModel.runTestSms()
-            // Change the preference after the click but before inference.
-            fixture.gbnf.value = true
-            advanceTimeBy(1_801)
+            val fixture = fixture(modelLoaded = true)
+            fixture.createViewModel()
             runCurrent()
 
-            coVerify(exactly = 1) {
-                fixture.pipelineService.processSingle(any(), fixture.lease, any(), "diagnostic")
-            }
-            coVerify(exactly = 0) { fixture.lease.extract(any()) }
-            verify(exactly = 0) {
-                fixture.storage.readTextAsset("sms_extraction.gbnf")
-            }
-        }
-
-    @Test
-    fun `successful parser diagnostic never writes into the real ledger`() =
-        runTest(dispatcher) {
-            val fixture = fixture(gbnfInitiallyEnabled = false, modelLoaded = true)
-            coEvery {
-                fixture.runtime.acquire(SlmRuntimeOwner.SETTINGS_TEST, fixture.spec)
-            } returns fixture.lease
-            coEvery {
-                fixture.pipelineService.processSingle(any(), fixture.lease, any(), "diagnostic")
-            } returns PipelineService.ProcessingResult.Skipped(
-                PipelineService.SkipReason.RETAINED_FOR_REVIEW
-            )
-            coEvery { fixture.lease.release() } returns Unit
-
-            val viewModel = fixture.createViewModel()
-            runCurrent()
-            viewModel.runTestSms()
-            advanceTimeBy(2_000)
-            runCurrent()
-
-            assertTrue(
-                "Unexpected diagnostic state: ${viewModel.state.value}",
-                viewModel.state.value.testParsed?.contains("Decision Trace") == true
-            )
-            coVerify(exactly = 0) {
-                fixture.transactionRepository.insert(any())
-            }
-            coVerify(exactly = 0) {
-                fixture.transactionRepository.insertIfAbsent(any())
-            }
+            coVerify(exactly = 0) { fixture.transactionRepository.insert(any()) }
+            coVerify(exactly = 0) { fixture.transactionRepository.insertIfAbsent(any()) }
         }
 
     @Test
@@ -625,7 +572,6 @@ class SettingsViewModelTest {
 
             assertEquals("sms-worker", viewModel.state.value.runtimeActiveOwner)
             assertEquals(2, viewModel.state.value.runtimeQueueDepth)
-            assertFalse(viewModel.state.value.canRunTest)
             assertTrue(viewModel.state.value.pendingRuntimeAction!!.contains("Unload"))
 
             fixture.runtimeState.value = SlmRuntimeState(
@@ -646,7 +592,6 @@ class SettingsViewModelTest {
 
             assertFalse(viewModel.state.value.runtimeBusy)
             assertNull(viewModel.state.value.runtimeError)
-            assertTrue(viewModel.state.value.canRunTest)
             assertTrue(viewModel.state.value.canResetOnboarding)
         }
 
@@ -856,7 +801,6 @@ class SettingsViewModelTest {
                 SlmRuntimeState()
             }
         )
-        val lease = mockk<SlmLease>()
         val appFlowCoordinator = SlmAppFlowCoordinator()
         val homeSyncManager = mockk<HomeSyncManager>(relaxed = true)
         val homeSyncState = MutableStateFlow(HomeSyncState())
@@ -867,7 +811,6 @@ class SettingsViewModelTest {
         val onboardingState = MutableStateFlow(
             OnboardingSyncManager.OnboardingSyncState()
         )
-        val pipelineService = mockk<PipelineService>()
 
         every {
             context.getSharedPreferences(".app_settings", Context.MODE_PRIVATE)
@@ -918,9 +861,6 @@ class SettingsViewModelTest {
             homeSyncManager.manualOperationReservation
         } returns manualOperationReservation
         every { onboardingSyncManager.syncState } returns onboardingState
-        every { lease.owner } returns SlmRuntimeOwner.SETTINGS_TEST
-        every { lease.model } returns spec
-        every { lease.isReleased } returns false
 
         return Fixture(
             context = context,
@@ -938,7 +878,6 @@ class SettingsViewModelTest {
             permissionHealthReader = permissionHealthReader,
             permissionHealth = permissionHealth,
             spec = spec,
-            lease = lease,
             appFlowCoordinator = appFlowCoordinator,
             modelDownloader = modelDownloader,
             downloaderState = downloaderState,
@@ -949,7 +888,6 @@ class SettingsViewModelTest {
             manualOperationReservation = manualOperationReservation,
             onboardingSyncManager = onboardingSyncManager,
             onboardingState = onboardingState,
-            pipelineService = pipelineService,
             ioDispatcher = dispatcher
         )
     }
@@ -970,7 +908,6 @@ class SettingsViewModelTest {
         val permissionHealthReader: SettingsPermissionHealthReader,
         val permissionHealth: MutableStateFlow<SettingsPermissionHealthSnapshot>,
         val spec: SlmModelSpec,
-        val lease: SlmLease,
         val appFlowCoordinator: SlmAppFlowCoordinator,
         val modelDownloader: ModelDownloader,
         val downloaderState: MutableStateFlow<ModelDownloader.DownloadState>,
@@ -983,7 +920,6 @@ class SettingsViewModelTest {
         val onboardingSyncManager: OnboardingSyncManager,
         val onboardingState:
             MutableStateFlow<OnboardingSyncManager.OnboardingSyncState>,
-        val pipelineService: PipelineService,
         // Runs the view model's blocking IO on the test scheduler so no real
         // IO-thread continuation can resume onto Main after resetMain().
         val ioDispatcher: CoroutineDispatcher
@@ -1023,7 +959,6 @@ class SettingsViewModelTest {
                 permissionHealthReader = permissionHealthReader,
                 processingConfigurationRepository = processingConfiguration,
                 smsWorkScheduler = smsWorkScheduler,
-                pipelineService = pipelineService,
                 appearancePreferences = appearancePreferences,
                 ioDispatcher = ioDispatcher
             )
