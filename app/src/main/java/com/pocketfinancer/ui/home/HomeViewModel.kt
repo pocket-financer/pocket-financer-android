@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.SlmAppFlowState
+import com.pocketfinancer.data.model.Account
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.AccountRepository
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.SmsIngestionRepository
 import com.pocketfinancer.data.repository.SmsReviewRepository
@@ -38,7 +40,10 @@ import com.pocketfinancer.ui.onboarding.OnboardingStep
 import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
 import com.pocketfinancer.ui.onboarding.HistoricalSmsProcessingActivity
 import com.pocketfinancer.ui.onboarding.withoutHistoricalSmsActivity
+import com.pocketfinancer.ui.review.GroundedEditorDraft
+import com.pocketfinancer.ui.review.GroundedEditorEngine
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
+import com.pocketfinancer.ui.transactions.withLedgerEditAdmission
 import java.util.Calendar
 import javax.inject.Inject
 
@@ -98,7 +103,11 @@ data class HomeUiState(
     val primaryCurrencyConfirmed: Boolean = true,
     val selectedUpgradeCurrency: String = "INR",
     val pendingAlertCount: Int = 0,
-    val primaryCurrencyError: String? = null
+    val primaryCurrencyError: String? = null,
+    val heatmapState: CashFlowHeatmapState = CashFlowHeatmapState(),
+    val monthlyStatement: MonthlyStatementData? = null,
+    val selectedTransaction: Transaction? = null,
+    val accounts: List<Account> = emptyList()
 )
 
 /**
@@ -400,6 +409,7 @@ internal fun HomeSyncState.ownsManualStopTarget(
 class HomeViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val transactionRepository: TransactionRepository,
+    private val accountRepository: AccountRepository,
     private val syncManager: HomeSyncManager,
     private val modelStorage: SlmModelStorage,
     private val deviceCapabilities: DeviceCapabilities,
@@ -426,6 +436,11 @@ class HomeViewModel @Inject constructor(
         processingConfigurationRepository.confirmedPrimaryCurrency() ?: "INR"
     )
     private val _primaryCurrencyError = MutableStateFlow<String?>(null)
+    private val _heatmapMode = MutableStateFlow(HeatmapMode.OUT)
+    private val _selectedDayIso = MutableStateFlow<String?>(null)
+    private val _selectedCurrency = MutableStateFlow<String?>(null)
+    private val _selectedMonthKey = MutableStateFlow<String?>(null)
+    private val _selectedTransaction = MutableStateFlow<Transaction?>(null)
     private var requestedManualServiceRunId: String? = null
 
     val activeHistoricalSms: Flow<HistoricalSmsProcessingActivity?> =
@@ -458,6 +473,34 @@ class HomeViewModel @Inject constructor(
         scope = viewModelScope
     )
 
+    private data class HeatmapViewInputs(
+        val accounts: List<Account>,
+        val mode: HeatmapMode,
+        val selectedDayIso: String?,
+        val selectedCurrency: String?,
+        val selectedMonthKey: String?,
+        val selectedTransaction: Transaction?
+    )
+
+    private val heatmapViewInputs: Flow<HeatmapViewInputs> = combine(
+        accountRepository.getAll(),
+        _heatmapMode,
+        _selectedDayIso,
+        _selectedCurrency,
+        _selectedMonthKey,
+        _selectedTransaction
+    ) { parts ->
+        @Suppress("UNCHECKED_CAST")
+        HeatmapViewInputs(
+            accounts = parts[0] as List<Account>,
+            mode = parts[1] as HeatmapMode,
+            selectedDayIso = parts[2] as String?,
+            selectedCurrency = parts[3] as String?,
+            selectedMonthKey = parts[4] as String?,
+            selectedTransaction = parts[5] as Transaction?
+        )
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
         transactionRepository.getAllByDateDesc(),
         _selectedPeriod,
@@ -473,7 +516,8 @@ class HomeViewModel @Inject constructor(
         smsReviewRepository.observeOpenCases(),
         smsIngestionRepository.observePendingCandidateCount(),
         _selectedUpgradeCurrency,
-        _primaryCurrencyError
+        _primaryCurrencyError,
+        heatmapViewInputs
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
         val txs = flows[0] as List<Transaction>
@@ -494,6 +538,7 @@ class HomeViewModel @Inject constructor(
         val pendingAlertCount = flows[12] as Int
         val selectedUpgradeCurrency = flows[13] as String
         val primaryCurrencyError = flows[14] as String?
+        val hmInputs = flows[15] as HeatmapViewInputs
 
         val primaryCurrency = CurrencyFormatter.normalizeCode(confirmedPrimary, "INR")
         val periodDataMap = buildHomePeriodData(txs, primaryCurrency)
@@ -577,6 +622,22 @@ class HomeViewModel @Inject constructor(
             state = syncState,
             startPending = manualOperationStartPending
         )
+        val heatmapState = CashFlowHeatmapMath.buildState(
+            transactions = txs,
+            primaryCurrency = primaryCurrency,
+            selectedCurrency = hmInputs.selectedCurrency,
+            mode = hmInputs.mode,
+            selectedDayIso = hmInputs.selectedDayIso
+        )
+        val monthlyStatement = hmInputs.selectedMonthKey?.let { monthKey ->
+            CashFlowHeatmapMath.computeMonthlyStatement(
+                monthKey = monthKey,
+                transactions = txs,
+                accounts = hmInputs.accounts,
+                primaryCurrency = primaryCurrency,
+                activeCurrency = heatmapState.activeCurrency
+            )
+        }
         HomeUiState(
             selectedPeriod = period,
             periodData = periodDataMap,
@@ -608,7 +669,11 @@ class HomeViewModel @Inject constructor(
             primaryCurrencyConfirmed = confirmedPrimary != null,
             selectedUpgradeCurrency = selectedUpgradeCurrency,
             pendingAlertCount = pendingAlertCount,
-            primaryCurrencyError = primaryCurrencyError
+            primaryCurrencyError = primaryCurrencyError,
+            heatmapState = heatmapState,
+            monthlyStatement = monthlyStatement,
+            selectedTransaction = hmInputs.selectedTransaction,
+            accounts = hmInputs.accounts
         )
     }.stateIn(
         scope = viewModelScope,
@@ -637,6 +702,150 @@ class HomeViewModel @Inject constructor(
 
     fun selectPeriod(period: String) {
         _selectedPeriod.value = period
+    }
+
+    fun selectHeatmapMode(mode: HeatmapMode) {
+        _heatmapMode.value = mode
+    }
+
+    fun toggleSelectedDay(isoDate: String) {
+        _selectedDayIso.value = if (_selectedDayIso.value == isoDate) null else isoDate
+    }
+
+    fun clearSelectedDay() {
+        _selectedDayIso.value = null
+    }
+
+    fun selectCurrency(currencyCode: String) {
+        _selectedCurrency.value = currencyCode
+    }
+
+    fun openMonthStatement(monthKey: String) {
+        _selectedMonthKey.value = monthKey
+    }
+
+    fun closeMonthStatement() {
+        _selectedMonthKey.value = null
+    }
+
+    fun selectTransaction(transaction: Transaction?) {
+        _selectedTransaction.value = transaction
+    }
+
+    fun saveGroundedEdit(
+        original: Transaction,
+        draft: GroundedEditorDraft,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        val merchant = draft.resolvedMerchant().trim()
+        val direction = draft.direction
+        val currency = draft.currencyCode.trim().uppercase(java.util.Locale.ROOT).ifBlank { "INR" }
+        val amountText = GroundedEditorEngine.formatAmountForProjection(
+            draft.resolvedAmountText(),
+            currency
+        )
+        if (merchant.isEmpty()) {
+            onResult(false, "Select or type a merchant name.")
+            return
+        }
+        if (amountText == null) {
+            onResult(false, "Select or type a valid positive amount.")
+            return
+        }
+        if (direction == null) {
+            onResult(false, "Select Debit or Credit.")
+            return
+        }
+
+        viewModelScope.launch {
+            val outcome = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    val accounts = accountRepository.getAllOnce()
+                    val accountRef = draft.resolvedAccountReference(accounts)
+                    val resolvedAccountId = when {
+                        draft.manualAccountReference.isNotBlank() -> {
+                            val ref = draft.manualAccountReference.trim()
+                            GroundedEditorEngine.matchAccount(ref, accounts)?.id
+                                ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
+                                    name = ref,
+                                    bank = GroundedEditorEngine.inferAccountBank(ref),
+                                    type = GroundedEditorEngine.inferAccountType(ref)
+                                ).id
+                        }
+                        draft.accountTokenIndices.isNotEmpty() -> {
+                            GroundedEditorEngine.matchAccount(accountRef, accounts)?.id
+                                ?: @Suppress("DEPRECATION") accountRepository.getOrCreate(
+                                    name = accountRef,
+                                    bank = GroundedEditorEngine.inferAccountBank(accountRef),
+                                    type = GroundedEditorEngine.inferAccountType(accountRef)
+                                ).id
+                        }
+                        !draft.selectedAccountId.isNullOrBlank() &&
+                            accounts.any { it.id == draft.selectedAccountId } -> draft.selectedAccountId
+                        accounts.any { it.id == original.accountId } -> original.accountId
+                        else -> accounts.firstOrNull()?.id ?: original.accountId
+                    }
+
+                    val existingFormattedAmount = GroundedEditorEngine.formatEditableAmount(
+                        original.amount,
+                        original.currencyCode?.uppercase(java.util.Locale.ROOT) ?: currency
+                    )
+                    val unchanged =
+                        merchant == original.merchant &&
+                            amountText == existingFormattedAmount &&
+                            currency == (original.currencyCode?.uppercase(java.util.Locale.ROOT) ?: currency) &&
+                            direction == original.type &&
+                            resolvedAccountId == original.accountId
+                    if (unchanged) {
+                        return@withLedgerEditAdmission original
+                    }
+
+                    transactionRepository.editProjection(
+                        TransactionRepository.ProjectionEditCommand(
+                            actionId = java.util.UUID.randomUUID().toString(),
+                            transactionId = original.id,
+                            expectedRevisionId = original.currentRevisionId,
+                            amountText = amountText,
+                            currencyCode = currency,
+                            merchant = merchant,
+                            type = direction,
+                            accountId = resolvedAccountId
+                        )
+                    ).transaction
+                }
+            }
+
+            val updated = outcome.getOrNull()
+            if (updated != null) {
+                if (_selectedTransaction.value?.id == original.id) {
+                    _selectedTransaction.value = updated
+                }
+                onResult(true, null)
+            } else {
+                onResult(
+                    false,
+                    outcome.exceptionOrNull()?.message
+                        ?: "Could not save changes. Check that the fields are valid."
+                )
+            }
+        }
+    }
+
+    fun deleteTransaction(
+        transactionId: String,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val deleted = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    transactionRepository.deleteTransaction(transactionId)
+                } ?: false
+            }.getOrDefault(false)
+            if (deleted && _selectedTransaction.value?.id == transactionId) {
+                _selectedTransaction.value = null
+            }
+            onResult(deleted)
+        }
     }
 
     fun selectUpgradePrimaryCurrency(currency: String) {

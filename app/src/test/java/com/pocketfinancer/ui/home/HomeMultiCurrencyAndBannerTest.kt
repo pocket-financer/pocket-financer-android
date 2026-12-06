@@ -6,6 +6,7 @@ import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
+import com.pocketfinancer.data.repository.AccountRepository
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.SmsIngestionRepository
 import com.pocketfinancer.data.repository.SmsReviewRepository
@@ -108,6 +109,9 @@ class HomeMultiCurrencyAndBannerTest {
             val txRepo = mockk<TransactionRepository>()
             every { txRepo.getAllByDateDesc() } returns MutableStateFlow(emptyList())
 
+            val accountRepo = mockk<AccountRepository>()
+            every { accountRepo.getAll() } returns MutableStateFlow(emptyList())
+
             val syncManager = mockk<HomeSyncManager>(relaxed = true)
             every { syncManager.syncState } returns MutableStateFlow(HomeSyncState())
             every { syncManager.manualOperationReservation } returns MutableStateFlow(null)
@@ -170,6 +174,7 @@ class HomeMultiCurrencyAndBannerTest {
             val viewModel = HomeViewModel(
                 context = context,
                 transactionRepository = txRepo,
+                accountRepository = accountRepo,
                 syncManager = syncManager,
                 modelStorage = modelStorage,
                 deviceCapabilities = deviceCapabilities,

@@ -71,17 +71,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pocketfinancer.ui.theme.AppTypography
-import com.pocketfinancer.ui.theme.M3_Error
-import com.pocketfinancer.ui.theme.M3_OnSurface
-import com.pocketfinancer.ui.theme.M3_OnSurfaceVariant
-import com.pocketfinancer.ui.theme.M3_OutlineVariant
-import com.pocketfinancer.ui.theme.M3_Pos
-import com.pocketfinancer.ui.theme.M3_Primary
-import com.pocketfinancer.ui.theme.M3_Surface
-import com.pocketfinancer.ui.theme.M3_SurfaceContainer
-import com.pocketfinancer.ui.theme.M3_SurfaceContainerHigh
-import com.pocketfinancer.ui.theme.M3_SurfaceContainerLow
-import com.pocketfinancer.ui.theme.M3_SurfaceContainerLowest
+import com.pocketfinancer.ui.theme.DirectionBRadii
+import com.pocketfinancer.ui.theme.PocketFinancerTheme
 
 /** One modal implementation shared by Home and Transactions. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,11 +82,12 @@ fun SmsTelemetryBottomSheet(
     onStop: (SmsProcessingTarget) -> Unit,
     onClose: () -> Unit
 ) {
+    val colors = PocketFinancerTheme.colors
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = M3_SurfaceContainerLow,
-        contentColor = M3_OnSurface,
+        containerColor = colors.canvas,
+        contentColor = colors.inkPrimary,
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -103,7 +95,7 @@ fun SmsTelemetryBottomSheet(
                     .width(48.dp)
                     .height(6.dp)
                     .background(
-                        M3_OutlineVariant.copy(alpha = 0.6f),
+                        colors.ruleStrong,
                         RoundedCornerShape(3.dp)
                     )
             )
@@ -176,12 +168,12 @@ private fun TelemetryGap(
                 Text(
                     text = gap.title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = M3_OnSurface
+                    color = PocketFinancerTheme.colors.inkPrimary
                 )
                 Text(
                     text = gap.detail,
                     style = MaterialTheme.typography.bodySmall,
-                    color = M3_OnSurfaceVariant
+                    color = PocketFinancerTheme.colors.inkMuted
                 )
             }
         }
@@ -286,12 +278,12 @@ private fun TelemetryHeading() {
         Icon(
             imageVector = Icons.Rounded.Memory,
             contentDescription = null,
-            tint = Color(0xFFF2C94C),
+            tint = PocketFinancerTheme.colors.amber,
             modifier = Modifier.size(18.dp)
         )
         Text(
             text = "ON-DEVICE EXTRACTION LOGS",
-            color = M3_OnSurface,
+            color = PocketFinancerTheme.colors.inkPrimary,
             style = AppTypography.titleSmallBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -305,6 +297,7 @@ private fun TelemetryStopButton(
     onStop: (SmsProcessingTarget) -> Unit
 ) {
     if (model.stopState == SmsStopUiState.HIDDEN) return
+    val colors = PocketFinancerTheme.colors
     val enabled = model.stopState == SmsStopUiState.AVAILABLE
     OutlinedButton(
         onClick = { onStop(model.target) },
@@ -314,12 +307,12 @@ private fun TelemetryStopButton(
             .defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.outlinedButtonColors(
-            contentColor = M3_Error,
-            disabledContentColor = M3_OnSurfaceVariant
+            contentColor = colors.vermilion,
+            disabledContentColor = colors.inkMuted
         ),
         border = BorderStroke(
-            1.dp,
-            if (enabled) M3_Error.copy(alpha = 0.55f) else M3_OutlineVariant
+            DirectionBRadii.hairline,
+            if (enabled) colors.vermilion else colors.rule
         )
     ) {
         Icon(
@@ -346,10 +339,11 @@ private fun TelemetryStopButton(
 
 @Composable
 private fun RuntimeBanner(model: SmsTelemetryUiModel) {
+    val colors = PocketFinancerTheme.colors
     Card(
-        colors = CardDefaults.cardColors(containerColor = M3_Surface),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.15f))
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule)
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -385,6 +379,7 @@ private fun RuntimeIdentity(
     modelName: String?,
     modifier: Modifier = Modifier
 ) {
+    val colors = PocketFinancerTheme.colors
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -393,18 +388,18 @@ private fun RuntimeIdentity(
         Icon(
             imageVector = Icons.Rounded.DeveloperMode,
             contentDescription = null,
-            tint = M3_Primary,
+            tint = colors.vermilion,
             modifier = Modifier.size(20.dp)
         )
         Column {
             Text(
                 text = "Local Device CPU Runtime",
-                color = M3_OnSurface,
+                color = colors.inkPrimary,
                 style = AppTypography.eyebrowBold
             )
             Text(
                 text = modelName ?: "Model details unavailable",
-                color = M3_OnSurfaceVariant,
+                color = colors.inkMuted,
                 style = AppTypography.timestamp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -415,6 +410,7 @@ private fun RuntimeIdentity(
 
 @Composable
 private fun RuntimePerformance(model: SmsTelemetryUiModel) {
+    val colors = PocketFinancerTheme.colors
     Column(horizontalAlignment = Alignment.End) {
         Text(
             text = model.performanceText ?: if (model.isActiveCandidate) {
@@ -422,12 +418,12 @@ private fun RuntimePerformance(model: SmsTelemetryUiModel) {
             } else {
                 "Unavailable"
             },
-            color = M3_Primary,
+            color = colors.inkPrimary,
             style = AppTypography.monoBodyBold
         )
         Text(
             text = "llama.cpp JNI",
-            color = M3_OnSurfaceVariant,
+            color = colors.inkMuted,
             style = AppTypography.timestamp
         )
     }
@@ -484,7 +480,7 @@ private fun PipelineTimeline(
                 is SmsTelemetrySource.Available -> {
                     Text(
                         text = "ORIGINAL RAW MESSAGE BODY",
-                        color = M3_OnSurfaceVariant,
+                        color = PocketFinancerTheme.colors.inkMuted,
                         style = AppTypography.eyebrow
                     )
                     OutputBox(
@@ -497,7 +493,7 @@ private fun PipelineTimeline(
                 is SmsTelemetrySource.Unavailable -> {
                     Text(
                         text = "SOURCE MESSAGE UNAVAILABLE",
-                        color = M3_OnSurfaceVariant,
+                        color = PocketFinancerTheme.colors.inkMuted,
                         style = AppTypography.eyebrow
                     )
                     OutputBox(
@@ -547,7 +543,7 @@ private fun PipelineTimeline(
                 text = "The model-specific chat template is rendered inside " +
                     "the local runtime and is not claimed as an exact rendered " +
                     "template here.",
-                color = M3_OnSurfaceVariant,
+                color = PocketFinancerTheme.colors.inkMuted,
                 style = MaterialTheme.typography.labelSmall
             )
         }
@@ -641,20 +637,24 @@ internal fun SmsTelemetryUiModel.wasFilteredAfterAutomaticInference(): Boolean =
         filterOutcome == SmsTelemetryFilterOutcome.PASSED &&
         runtimeFacts != null
 
-private fun stageColor(done: Boolean, active: Boolean, error: Boolean): Color =
-    when {
-        done -> M3_Pos
-        active -> Color(0xFFF2C94C)
-        error -> M3_Error
-        else -> M3_OnSurfaceVariant.copy(alpha = 0.4f)
+@Composable
+private fun stageColor(done: Boolean, active: Boolean, error: Boolean): Color {
+    val colors = PocketFinancerTheme.colors
+    return when {
+        done -> colors.green
+        active -> colors.amber
+        error -> colors.vermilion
+        else -> colors.inkMuted.copy(alpha = 0.55f)
     }
+}
 
 @Composable
 private fun RuntimeFactsCard(facts: SmsTelemetryRuntimeFacts) {
+    val colors = PocketFinancerTheme.colors
     Card(
-        colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainer),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.2f))
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule)
     ) {
         Column(
             modifier = Modifier
@@ -664,7 +664,7 @@ private fun RuntimeFactsCard(facts: SmsTelemetryRuntimeFacts) {
         ) {
             Text(
                 text = "RUNTIME REQUEST SNAPSHOT",
-                color = M3_OnSurfaceVariant,
+                color = colors.inkMuted,
                 style = AppTypography.eyebrowBold
             )
             RuntimeFactRow(
@@ -705,6 +705,7 @@ private fun RuntimeFactsCard(facts: SmsTelemetryRuntimeFacts) {
 
 @Composable
 private fun RuntimeFactRow(label: String, value: String) {
+    val colors = PocketFinancerTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -712,13 +713,13 @@ private fun RuntimeFactRow(label: String, value: String) {
     ) {
         Text(
             text = label,
-            color = M3_OnSurfaceVariant,
+            color = colors.inkMuted,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.weight(1f)
         )
         Text(
             text = value,
-            color = M3_OnSurface,
+            color = colors.inkPrimary,
             style = AppTypography.monoBody,
             modifier = Modifier.weight(1.35f)
         )
@@ -735,12 +736,13 @@ private fun TimelineStage(
     onToggle: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val colors = PocketFinancerTheme.colors
     Card(
-        colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainer),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
-            1.dp,
-            M3_OutlineVariant.copy(alpha = if (isExpanded) 0.35f else 0.15f)
+            DirectionBRadii.hairline,
+            if (isExpanded) colors.ruleStrong else colors.rule
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -775,7 +777,7 @@ private fun TimelineStage(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
-                            color = M3_OnSurface,
+                            color = colors.inkPrimary,
                             style = AppTypography.eyebrowBold
                         )
                         Text(
@@ -792,7 +794,7 @@ private fun TimelineStage(
                         Icons.Rounded.KeyboardArrowDown
                     },
                     contentDescription = if (isExpanded) "Collapse" else "Expand",
-                    tint = M3_OnSurfaceVariant,
+                    tint = colors.inkMuted,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -805,7 +807,7 @@ private fun TimelineStage(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(M3_SurfaceContainerLow.copy(alpha = 0.5f))
+                        .background(colors.surfaceRecessed)
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -818,23 +820,24 @@ private fun TimelineStage(
 
 @Composable
 private fun OutputBox(title: String, content: String) {
+    val colors = PocketFinancerTheme.colors
     Column {
         Text(
             text = title,
-            color = M3_OnSurfaceVariant,
+            color = colors.inkMuted,
             style = AppTypography.eyebrow
         )
         Surface(
-            color = M3_SurfaceContainerLowest,
+            color = colors.canvas,
             shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.2f)),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 4.dp, bottom = 8.dp)
         ) {
             Text(
                 text = content,
-                color = M3_OnSurface,
+                color = colors.inkPrimary,
                 style = AppTypography.monoBody,
                 modifier = Modifier.padding(10.dp)
             )
@@ -844,12 +847,13 @@ private fun OutputBox(title: String, content: String) {
 
 @Composable
 private fun LocalProcessingBoundary() {
+    val colors = PocketFinancerTheme.colors
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = M3_SurfaceContainerHigh
+            containerColor = colors.surfaceRecessed
         ),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.25f))
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule)
     ) {
         Row(
             modifier = Modifier
@@ -861,13 +865,13 @@ private fun LocalProcessingBoundary() {
             Icon(
                 imageVector = Icons.Rounded.Shield,
                 contentDescription = null,
-                tint = M3_Pos,
+                tint = colors.green,
                 modifier = Modifier.size(18.dp)
             )
             Column {
                 Text(
                     text = "Local SMS Processing",
-                    color = M3_OnSurface,
+                    color = colors.inkPrimary,
                     style = AppTypography.eyebrowBold
                 )
                 Spacer(modifier = Modifier.height(2.dp))
@@ -875,7 +879,7 @@ private fun LocalProcessingBoundary() {
                     text = "SMS extraction and model inference run locally on " +
                         "this device. This pipeline does not transmit SMS content " +
                         "or model output.",
-                    color = M3_OnSurfaceVariant,
+                    color = colors.inkMuted,
                     style = MaterialTheme.typography.labelSmall
                 )
             }

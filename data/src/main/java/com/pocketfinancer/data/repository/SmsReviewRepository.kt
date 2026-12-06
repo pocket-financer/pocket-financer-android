@@ -122,6 +122,8 @@ class SmsReviewRepository @Inject constructor(
 
     fun observeOpenCaseCount(): Flow<Int> = dao.observeOpenReviewCaseCount()
 
+    fun observeOpenReviewCount(): Flow<Int> = dao.observeOpenReviewCaseCount()
+
     suspend fun activeOperations(): List<SmsProcessingOperationEntity> = dao.getActiveOperations()
 
     fun observeActiveOperations(): Flow<List<SmsProcessingOperationEntity>> =
@@ -147,7 +149,6 @@ class SmsReviewRepository @Inject constructor(
             .map { it.id }
         return (aliasMatchedIds + nameMatchedIds).distinct().sorted()
     }
-
     suspend fun details(reviewCaseId: String): SmsReviewDetails {
         val review = dao.getReviewCase(reviewCaseId)
             ?: throw SmsProcessingStoreException("Review case not found")

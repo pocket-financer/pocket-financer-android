@@ -379,6 +379,10 @@ class TransactionRepository @Inject constructor(
 
     suspend fun count(): Int = transactionDao.count()
 
+    suspend fun deleteTransaction(id: String): Boolean = appDatabase.withTransaction {
+        transactionDao.deleteById(id) == 1
+    }
+
     suspend fun exists(sender: String, date: Long): Boolean =
         transactionDao.exists(sender, date)
 

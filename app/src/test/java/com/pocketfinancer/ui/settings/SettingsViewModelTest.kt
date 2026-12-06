@@ -36,6 +36,8 @@ import com.pocketfinancer.ui.home.ManualOperationReservationKind
 import com.pocketfinancer.ui.home.SyncService
 import com.pocketfinancer.ui.onboarding.OnboardingRunGenerationStore
 import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
+import com.pocketfinancer.ui.theme.AppearanceMode
+import com.pocketfinancer.ui.theme.AppearancePreferences
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -82,6 +84,45 @@ class SettingsViewModelTest {
         unmockkStatic(Log::class)
         Dispatchers.resetMain()
     }
+
+    @Test
+    fun `appearance mode preference defaults to auto and updates live through settings state`() =
+        runTest(dispatcher) {
+            val fixture = fixture()
+            val backingMap = mutableMapOf<String, String?>()
+            val editor = mockk<SharedPreferences.Editor>(relaxed = true)
+            every { editor.putString(any(), any()) } answers {
+                backingMap[firstArg()] = secondArg()
+                editor
+            }
+            every { editor.commit() } returns true
+            val prefs = mockk<SharedPreferences>()
+            every { prefs.getString(any(), any()) } answers {
+                backingMap[firstArg()] ?: secondArg()
+            }
+            every { prefs.edit() } returns editor
+            val appearancePreferences = AppearancePreferences(prefs)
+            val viewModel = fixture.createViewModel(appearancePreferences = appearancePreferences)
+            runCurrent()
+
+            assertEquals(AppearanceMode.AUTO, viewModel.state.value.appearanceMode)
+
+            viewModel.setAppearanceMode(AppearanceMode.DARK)
+            runCurrent()
+            assertEquals(AppearanceMode.DARK, viewModel.state.value.appearanceMode)
+            assertEquals(AppearanceMode.DARK, appearancePreferences.appearanceMode.value)
+            assertEquals("dark", backingMap[AppearancePreferences.KEY_APPEARANCE_MODE])
+
+            viewModel.setAppearanceMode(AppearanceMode.LIGHT)
+            runCurrent()
+            assertEquals(AppearanceMode.LIGHT, viewModel.state.value.appearanceMode)
+            assertEquals("light", backingMap[AppearancePreferences.KEY_APPEARANCE_MODE])
+
+            viewModel.setAppearanceMode(AppearanceMode.AUTO)
+            runCurrent()
+            assertEquals(AppearanceMode.AUTO, viewModel.state.value.appearanceMode)
+            assertEquals("system", backingMap[AppearancePreferences.KEY_APPEARANCE_MODE])
+        }
 
     @Test
     fun `grammar preference is exposed and updated through settings state`() =
@@ -889,7 +930,11 @@ class SettingsViewModelTest {
         val onboardingSync: OnboardingSyncManager
             get() = onboardingSyncManager
 
-        fun createViewModel(): SettingsViewModel {
+        fun createViewModel(
+            appearancePreferences: AppearancePreferences = mockk<AppearancePreferences>(relaxed = true).apply {
+                every { appearanceMode } returns MutableStateFlow(AppearanceMode.AUTO)
+            }
+        ): SettingsViewModel {
             val processingConfiguration = mockk<ProcessingConfigurationRepository>(relaxed = true)
             every { processingConfiguration.confirmedPrimaryCurrency() } returns "INR"
             val smsWorkScheduler = mockk<SmsWorkScheduler>(relaxed = true)
@@ -914,6 +959,7 @@ class SettingsViewModelTest {
                 permissionHealthReader = permissionHealthReader,
                 processingConfigurationRepository = processingConfiguration,
                 smsWorkScheduler = smsWorkScheduler,
+                appearancePreferences = appearancePreferences,
                 ioDispatcher = ioDispatcher
             )
         }

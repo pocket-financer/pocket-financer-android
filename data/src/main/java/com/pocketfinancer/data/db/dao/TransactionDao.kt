@@ -23,6 +23,9 @@ interface TransactionDao {
     @Update
     suspend fun update(transaction: TransactionEntity): Int
 
+    @Query("DELETE FROM transactions WHERE id = :id")
+    suspend fun deleteById(id: String): Int
+
     @Query("SELECT * FROM transactions ORDER BY date DESC")
     fun getAllByDateDesc(): Flow<List<TransactionEntity>>
 

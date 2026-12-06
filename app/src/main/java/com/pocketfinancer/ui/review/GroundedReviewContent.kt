@@ -1,11 +1,8 @@
 package com.pocketfinancer.ui.review
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,41 +11,31 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pocketfinancer.data.db.entity.AccountEntity
+import com.pocketfinancer.data.model.Account
+import com.pocketfinancer.data.model.TransactionType
 import com.pocketfinancer.data.repository.CurrencyScaleRegistry
 import com.pocketfinancer.data.repository.DuplicateWindowTransactionSummary
 import com.pocketfinancer.data.repository.SmsFieldCorrection
@@ -59,14 +46,9 @@ import com.pocketfinancer.data.repository.SmsReviewGrounding
 import com.pocketfinancer.data.repository.SmsReviewRetainedEvidence
 import com.pocketfinancer.data.repository.SmsReviewSourceSpan
 import com.pocketfinancer.ui.common.CurrencyFormatter
-import com.pocketfinancer.ui.theme.M3_Error
-import com.pocketfinancer.ui.theme.M3_ErrorContainer
-import com.pocketfinancer.ui.theme.M3_OnErrorContainer
-import com.pocketfinancer.ui.theme.M3_OnSurface
-import com.pocketfinancer.ui.theme.M3_OnSurfaceVariant
-import com.pocketfinancer.ui.theme.M3_OutlineVariant
-import com.pocketfinancer.ui.theme.M3_Primary
-import com.pocketfinancer.ui.theme.M3_SurfaceContainerLow
+import com.pocketfinancer.ui.theme.AppTypography
+import com.pocketfinancer.ui.theme.DirectionBRadii
+import com.pocketfinancer.ui.theme.PocketFinancerTheme
 import java.math.BigDecimal
 import java.text.DateFormat
 import java.util.Date
@@ -124,37 +106,39 @@ internal fun GroundedReviewBody(
         occurredAtEpochMs: Long
     ) -> List<DuplicateWindowTransactionSummary> = { _, _, _, _, _ -> emptyList() }
 ) {
-    val retained = requireNotNull(details.retainedEvidence)
-    val seed = remember(details.reviewCase.revision, details.reviewCase.draftJson) {
-        automaticReviewSeed(details, retained)
+    val colors = PocketFinancerTheme.colors
+    val reason = remember(details.reviewCase.reasonCodesJson) {
+        reviewReasonSummary(details.reviewCase.reasonCodesJson)
     }
-    var working by remember(details.reviewCase.revision) { mutableStateOf(seed.working) }
-    var pendingSelection by remember(details.reviewCase.revision) {
-        mutableStateOf<SmsReviewSourceSpan?>(null)
+    var draft by remember(details.reviewCase.revision, details.reviewCase.draftJson) {
+        mutableStateOf(
+            GroundedEditorEngine.seedForReview(
+                details = details,
+                reasonSummary = reason
+            )
+        )
     }
-    var assignmentError by remember(details.reviewCase.revision) { mutableStateOf<String?>(null) }
-    var showTechnicalDetails by remember(details.reviewCase.revision) { mutableStateOf(false) }
-    val selections = remember(details.reviewCase.revision) {
-        mutableStateMapOf<ReviewField, SmsReviewSourceSpan?>().apply {
-            putAll(seed.selections)
+    var showProcessingDetails by remember(details.reviewCase.revision) { mutableStateOf(false) }
+
+    val domainAccounts = remember(details.accounts) {
+        details.accounts.map { entity ->
+            Account(id = entity.id, name = entity.name, bank = entity.bank, type = entity.type)
         }
     }
 
-    var matchingAccountIds by remember(details.reviewCase.revision) {
-        mutableStateOf(seed.initialMatchingAccountIds)
+    val normalizedAccountRef = remember(draft.accountTokenIndices, draft.sourceText) {
+        draft.spanFor(GroundedField.ACCOUNT)?.text?.let(SmsReviewGrounding::normalizeAccount)
+            ?.takeIf(String::isNotBlank)
     }
-    var accountMode by remember(details.reviewCase.revision) {
-        mutableStateOf(seed.initialAccountMode)
-    }
-    var selectedExistingAccountId by remember(details.reviewCase.revision) {
-        mutableStateOf(seed.initialSelectedAccountId)
+    var matchingAccountIds by remember(details.reviewCase.revision, details.accounts) {
+        mutableStateOf(fallbackMatchingAccountIds(normalizedAccountRef, details))
     }
     var liveDuplicateMatches by remember(details.reviewCase.revision) {
         mutableStateOf(details.duplicateMatches)
     }
 
-    LaunchedEffect(working.accountReference, details.accounts) {
-        val reference = working.accountReference
+    LaunchedEffect(normalizedAccountRef, details.accounts) {
+        val reference = normalizedAccountRef
         if (reference.isNullOrBlank()) {
             matchingAccountIds = emptyList()
             return@LaunchedEffect
@@ -166,42 +150,44 @@ internal fun GroundedReviewBody(
             fallbackMatchingAccountIds(reference, details)
         }
         matchingAccountIds = resolved
-        if (resolved.size == 1) {
-            accountMode = ReviewAccountMode.EXISTING
-            selectedExistingAccountId = resolved.single()
-        } else if (resolved.size > 1) {
-            accountMode = ReviewAccountMode.EXISTING
-            if (selectedExistingAccountId !in resolved) {
-                selectedExistingAccountId = null
-            }
+        if (resolved.size == 1 && draft.selectedAccountId != resolved.single()) {
+            draft = draft.copy(selectedAccountId = resolved.single())
+        } else if (resolved.size > 1 && draft.selectedAccountId !in resolved) {
+            draft = draft.copy(selectedAccountId = null)
         }
     }
 
+    val receiptTimestampEpochMs = details.retainedEvidence?.receiptTimestampEpochMs
+        ?: details.groundedProposal?.receiptTimestampEpochMs
+        ?: details.reviewCase.createdAt
+
     LaunchedEffect(
-        selectedExistingAccountId,
-        accountMode,
-        working.direction,
-        working.amountMinorUnits,
-        working.currency
+        draft.selectedAccountId,
+        draft.direction,
+        draft.amountTokenIndices,
+        draft.manualAmount,
+        draft.currencyCode
     ) {
-        val accountId = selectedExistingAccountId?.takeIf { accountMode == ReviewAccountMode.EXISTING }
-        val direction = working.direction
-        val minorUnits = working.amountMinorUnits
-        if (accountId != null && (direction == "debit" || direction == "credit") && minorUnits != null && minorUnits > 0) {
-            val refreshed = onLookupDuplicates(
+        val accountId = draft.selectedAccountId?.takeIf(String::isNotBlank)
+        val directionWire = when (draft.direction) {
+            TransactionType.CREDIT -> "credit"
+            TransactionType.DEBIT -> "debit"
+            null -> null
+        }
+        val minorUnits = draft.resolvedAmountMinorUnits()
+        if (accountId != null && directionWire != null && minorUnits != null && minorUnits > 0L) {
+            liveDuplicateMatches = onLookupDuplicates(
                 accountId,
-                direction,
+                directionWire,
                 minorUnits,
-                working.currency,
-                retained.receiptTimestampEpochMs
+                draft.currencyCode,
+                receiptTimestampEpochMs
             )
-            liveDuplicateMatches = refreshed
         } else if (accountId == null) {
             liveDuplicateMatches = details.duplicateMatches
         }
     }
 
-    val source = details.source.rawMessage
     val reasonCodes = remember(details.reviewCase.reasonCodesJson) {
         parseReviewReasonCodes(details.reviewCase.reasonCodesJson)
     }
@@ -224,339 +210,161 @@ internal fun GroundedReviewBody(
             details.accounts
         }
     }
-    val effectiveSelectedAccountId = if (accountMode == ReviewAccountMode.EXISTING) {
-        selectedExistingAccountId
-    } else {
-        null
-    }
+    val accountBlocked = isAmbiguousAccount &&
+        ambiguousAccounts.isNotEmpty() &&
+        draft.selectedAccountId.isNullOrBlank()
+    val canConfirm = draft.canSubmitReview() && !duplicateBlocked && !accountBlocked
 
-    val missing = buildList {
-        if (working.amountMinorUnits?.let { it > 0 } != true ||
-            selections[ReviewField.AMOUNT] == null
-        ) add("amount")
-        if (working.direction !in setOf("debit", "credit")) add("direction")
-        if (working.accountReference == null || selections[ReviewField.ACCOUNT] == null) {
-            add("account")
-        }
-        if (accountMode == ReviewAccountMode.EXISTING &&
-            details.accounts.isNotEmpty() &&
-            effectiveSelectedAccountId == null
-        ) {
-            add("matching account")
-        }
-    }
-    val canConfirm = missing.isEmpty() && !duplicateBlocked && !loading
-    val corrections = automaticReviewCorrections(
-        working = working,
-        selections = selections,
-        selectedAccountId = effectiveSelectedAccountId
-    )
-    fun assignQuickChoice(field: ReviewField, span: SmsReviewSourceSpan) {
-        updateAutomaticSelection(field, span, working)?.let { updated ->
-            working = updated
-            selections[field] = span
-            pendingSelection = null
-            assignmentError = null
-        }
-    }
-
-    val directionSpan = selections[ReviewField.DIRECTION]
-    val supportedSpanDirections = remember(directionSpan) {
-        directionSpan?.let { SmsReviewGrounding.supportedDirections(it.text) }.orEmpty()
-    }
-
-    Column(
-        Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)
-            .pointerInput(Unit) {
-                detectTapGestures {
-                    pendingSelection = null
-                    assignmentError = null
-                }
-            },
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            "${details.source.sender.ifBlank { "Saved alert" }} · " +
-                DateFormat.getDateTimeInstance().format(Date(retained.receiptTimestampEpochMs))
-        )
-        TextButton(onClick = { showTechnicalDetails = !showTechnicalDetails }) {
-            Text(if (showTechnicalDetails) "Hide processing details" else "Why review?")
-        }
-        if (showTechnicalDetails) {
-            Text(reviewReasonSummary(details.reviewCase.reasonCodesJson))
-            Text("Processing reached: ${retained.furthestStage.replace('_', ' ')}")
-            if (retained.analyzerSuggestions.isNotEmpty()) {
-                Text("Analyzer hints (not model output)")
-                retained.analyzerSuggestions.distinctBy { it.kind to it.summary }.forEach {
-                    Text("${it.kind.replaceFirstChar(Char::uppercase)}: ${it.summary}")
-                }
+    UnifiedGroundedEditorContent(
+        draft = draft,
+        accounts = domainAccounts,
+        isBusy = loading,
+        errorMessage = error ?: when {
+            duplicateBlocked -> "This source event was already saved. Confirmation is blocked."
+            accountBlocked -> "More than one owned account matches this evidence. Choose an account above."
+            else -> null
+        },
+        secondaryActionLabel = if (isPossibleDuplicate) "Dismiss as duplicate" else "Not a Transaction",
+        primaryActionLabel = if (isPossibleDuplicate) "Confirm as separate transaction" else "Save Grounded Entry",
+        canSubmit = canConfirm,
+        onDraftChange = { draft = it },
+        onSecondaryAction = {
+            onResolveGrounded(SmsReviewAction.REJECT, emptyList())
+        },
+        onPrimaryAction = {
+            val corrections = GroundedEditorEngine.toReviewFieldCorrections(draft)
+            onResolveGrounded(SmsReviewAction.CORRECT, corrections)
+        },
+        showHeaderClose = false,
+        primaryActionTestTag = "review_confirm_button",
+        extraBannerContent = {
+            if (duplicateBlocked) {
+                DuplicateBlockedBanner()
+            } else if (isPossibleDuplicate) {
+                PossibleDuplicateBanner(
+                    matches = liveDuplicateMatches,
+                    fallbackCurrency = draft.currencyCode
+                )
             }
-        }
-
-        if (duplicateBlocked) {
-            DuplicateBlockedBanner()
-        } else if (isPossibleDuplicate) {
-            PossibleDuplicateBanner(matches = liveDuplicateMatches, fallbackCurrency = working.currency)
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-        ) {
-            ReviewField.entries.forEach { field ->
-                val assigned = when (field) {
-                    ReviewField.AMOUNT -> working.amountMinorUnits != null && selections[field] != null
-                    ReviewField.DIRECTION -> working.direction != null
-                    ReviewField.ACCOUNT -> working.accountReference != null && selections[field] != null
-                    ReviewField.COUNTERPARTY -> working.counterparty != null
+            if (isAmbiguousAccount && ambiguousAccounts.isNotEmpty()) {
+                AmbiguousAccountBanner(
+                    accountReference = normalizedAccountRef,
+                    ambiguousAccounts = ambiguousAccounts,
+                    selectedAccountId = draft.selectedAccountId,
+                    onSelectAccount = { accountId ->
+                        draft = draft.copy(selectedAccountId = accountId)
+                    }
+                )
+            }
+        },
+        extraFooterContent = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ReviewSecondaryPill(
+                        label = "Save draft",
+                        enabled = !loading,
+                        onClick = {
+                            val corrections = GroundedEditorEngine.toReviewFieldCorrections(draft)
+                            onResolveGrounded(SmsReviewAction.SAVE_DRAFT, corrections)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("review-save-draft")
+                    )
+                    ReviewSecondaryPill(
+                        label = "Retry extraction",
+                        enabled = !loading,
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("review-retry-extraction")
+                    )
                 }
-                AssistChip(
-                    onClick = {
-                        val span = pendingSelection
-                        if (span == null) {
-                            assignmentError = "Select wording in the message first."
-                        } else {
-                            val updated = updateAutomaticSelection(field, span, working)
-                            if (updated == null) {
-                                assignmentError = "That wording cannot be used for this field."
-                            } else {
-                                working = updated
-                                selections[field] = span
-                                pendingSelection = null
-                                assignmentError = null
+
+                val retained = details.retainedEvidence
+                if (retained != null) {
+                    Text(
+                        text = if (showProcessingDetails) "Hide processing details" else "Show processing details",
+                        color = colors.inkMuted,
+                        style = AppTypography.timestamp,
+                        modifier = Modifier
+                            .clickable(role = Role.Button) {
+                                showProcessingDetails = !showProcessingDetails
+                            }
+                            .padding(vertical = 4.dp)
+                    )
+                    if (showProcessingDetails) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.surfaceRecessed,
+                            shape = RoundedCornerShape(DirectionBRadii.row),
+                            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Processing reached: ${retained.furthestStage.replace('_', ' ')}",
+                                    color = colors.inkPrimary,
+                                    style = AppTypography.timestamp
+                                )
+                                retained.analyzerSuggestions
+                                    .distinctBy { it.kind to it.summary }
+                                    .forEach { hint ->
+                                        Text(
+                                            text = "${hint.kind.replaceFirstChar(Char::uppercase)}: ${hint.summary}",
+                                            color = colors.inkMuted,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
                             }
                         }
-                    },
-                    label = { Text(field.label) },
-                    colors = AssistChipDefaults.assistChipColors(
-                        labelColor = if (selections[field] != null) {
-                            ReviewHighlightTextColor
-                        } else MaterialTheme.colorScheme.onSurface,
-                        containerColor = if (selections[field] != null) {
-                            field.highlightColor()
-                        } else MaterialTheme.colorScheme.surface
-                    ),
-                    modifier = Modifier.semantics {
-                        contentDescription = if (assigned) {
-                            "${field.label}, assigned"
-                        } else {
-                            "${field.label}, unassigned"
-                        }
                     }
-                )
-            }
-        }
-        EvidenceSelectionText(
-            source = source,
-            selections = selections,
-            pendingSelection = pendingSelection,
-            onSelectionChanged = { pendingSelection = it; assignmentError = null }
-        )
-        Text("Select text in the message, then tap the field it belongs to.")
-        assignmentError?.let { Text(it, color = M3_Error) }
-        if (pendingSelection != null) {
-            TextButton(onClick = { pendingSelection = null; assignmentError = null }) {
-                Text("Cancel selection")
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                ReviewFieldRow(
-                    ReviewField.AMOUNT,
-                    if (selections[ReviewField.AMOUNT] != null && working.amountMinorUnits != null) {
-                        formatReviewAmount(working.amountMinorUnits, working.currency).removePrefix("Amount: ")
-                    } else "Unassigned",
-                    selections[ReviewField.AMOUNT] != null,
-                    onClear = {
-                        working = working.clear(ReviewField.AMOUNT)
-                        selections[ReviewField.AMOUNT] = null
-                    }
-                )
-            }
-            CurrencySwitchButton(
-                selectedCurrency = working.currency,
-                onSelectCurrency = { code ->
-                    val amountSpan = selections[ReviewField.AMOUNT]
-                    val updatedMinorUnits = amountSpan?.let { span ->
-                        runCatching { SmsReviewGrounding.minorUnits(span.text, code) }.getOrNull()
-                    }
-                    working = working.copy(
-                        currency = code,
-                        amountMinorUnits = if (amountSpan != null) updatedMinorUnits else working.amountMinorUnits
-                    )
-                }
-            )
-        }
-        if (selections[ReviewField.AMOUNT] == null) {
-            QuickSourceChoice(ReviewField.AMOUNT, retained, source, working) { span ->
-                assignQuickChoice(ReviewField.AMOUNT, span)
-            }
-        }
-
-        ReviewFieldRow(
-            ReviewField.DIRECTION,
-            working.direction?.replaceFirstChar(Char::uppercase) ?: "Unassigned",
-            working.direction != null,
-            onClear = {
-                working = working.clear(ReviewField.DIRECTION)
-                selections[ReviewField.DIRECTION] = null
-            },
-            highlighted = selections[ReviewField.DIRECTION] != null
-        )
-        if (selections[ReviewField.DIRECTION] == null) {
-            QuickSourceChoice(ReviewField.DIRECTION, retained, source, working) { span ->
-                assignQuickChoice(ReviewField.DIRECTION, span)
-            }
-            Text("If the message has no direction wording, choose:")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { working = working.copy(direction = "debit") }) {
-                    Text("Debit")
-                }
-                OutlinedButton(onClick = { working = working.copy(direction = "credit") }) {
-                    Text("Credit")
                 }
             }
-        } else if (supportedSpanDirections.size > 1) {
-            Text(
-                "This wording can indicate debit or credit. Choose the intended direction:",
-                style = MaterialTheme.typography.bodySmall,
-                color = M3_OnSurfaceVariant
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.testTag("review_direction_span_toggle")
-            ) {
-                supportedSpanDirections.forEach { option ->
-                    FilterChip(
-                        selected = working.direction == option,
-                        onClick = { working = working.copy(direction = option) },
-                        label = { Text(option.replaceFirstChar(Char::uppercase)) }
-                    )
-                }
-            }
-        }
-
-        ReviewFieldRow(
-            ReviewField.ACCOUNT,
-            if (selections[ReviewField.ACCOUNT] != null) {
-                working.accountReference ?: "Unassigned"
-            } else "Unassigned",
-            selections[ReviewField.ACCOUNT] != null,
-            onClear = {
-                working = working.clear(ReviewField.ACCOUNT)
-                selections[ReviewField.ACCOUNT] = null
-            }
-        )
-        if (selections[ReviewField.ACCOUNT] == null) {
-            QuickSourceChoice(ReviewField.ACCOUNT, retained, source, working) { span ->
-                assignQuickChoice(ReviewField.ACCOUNT, span)
-            }
-        }
-
-        AccountResolutionSection(
-            accountReference = working.accountReference,
-            accounts = details.accounts,
-            isAmbiguousAccount = isAmbiguousAccount,
-            ambiguousAccounts = ambiguousAccounts,
-            matchingAccountIds = matchingAccountIds,
-            accountMode = accountMode,
-            selectedExistingAccountId = selectedExistingAccountId,
-            onModeSelected = { mode ->
-                accountMode = mode
-                if (mode == ReviewAccountMode.EXISTING && selectedExistingAccountId == null) {
-                    selectedExistingAccountId = matchingAccountIds.singleOrNull()
-                        ?: details.accounts.singleOrNull()?.id
-                }
-            },
-            onSelectExistingAccount = { accountId ->
-                accountMode = ReviewAccountMode.EXISTING
-                selectedExistingAccountId = accountId
-            }
-        )
-
-        ReviewFieldRow(
-            ReviewField.COUNTERPARTY,
-            working.counterparty ?: "Not supplied",
-            working.counterparty != null,
-            onClear = {
-                working = working.clear(ReviewField.COUNTERPARTY)
-                selections[ReviewField.COUNTERPARTY] = null
-            },
-            highlighted = selections[ReviewField.COUNTERPARTY] != null
-        )
-        if (selections[ReviewField.COUNTERPARTY] == null) {
-            QuickSourceChoice(ReviewField.COUNTERPARTY, retained, source, working) { span ->
-                assignQuickChoice(ReviewField.COUNTERPARTY, span)
-            }
-        }
-        if (missing.isNotEmpty() && !duplicateBlocked) {
-            Text("To confirm, assign ${missing.joinToString(" and ")}.")
-        }
-
-        Button(
-            onClick = {
-                onResolveGrounded(SmsReviewAction.CORRECT, corrections)
-            },
-            enabled = canConfirm,
-            modifier = Modifier.fillMaxWidth().testTag("review_confirm_button")
-        ) {
-            Text(
-                if (isPossibleDuplicate) {
-                    "Confirm as separate transaction"
-                } else {
-                    "Confirm transaction"
-                }
-            )
-        }
-        OutlinedButton(
-            onClick = { onResolveGrounded(SmsReviewAction.SAVE_DRAFT, corrections) },
-            enabled = !loading,
-            modifier = Modifier.fillMaxWidth()
-        ) { Text("Save draft") }
-        TextButton(
-            enabled = !loading,
-            onClick = onRetry
-        ) { Text("Retry extraction") }
-        TextButton(
-            enabled = !loading,
-            onClick = { onResolveGrounded(SmsReviewAction.REJECT, emptyList()) },
-            colors = ButtonDefaults.textButtonColors(
-                contentColor = if (isPossibleDuplicate) M3_Error else M3_Primary
-            ),
-            modifier = Modifier.testTag("review_reject_button")
-        ) {
-            Text(if (isPossibleDuplicate) "Dismiss as duplicate" else "Not a transaction")
-        }
-        error?.let { Text(it, color = M3_Error) }
-    }
+        },
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding)
+    )
 }
 
 @Composable
 private fun DuplicateBlockedBanner() {
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("review_duplicate_blocked_banner"),
-        colors = CardDefaults.cardColors(containerColor = M3_ErrorContainer.copy(alpha = 0.7f)),
-        border = BorderStroke(1.dp, M3_Error.copy(alpha = 0.5f))
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("review_duplicate_blocked_banner"),
+        color = colors.vermilionSoft.compositeOver(colors.surface),
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        border = BorderStroke(DirectionBRadii.hairline, colors.vermilion.copy(alpha = 0.45f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = "Already saved",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = M3_OnErrorContainer
+                color = colors.vermilion
             )
             Text(
                 text = "This source event was already saved as a transaction. Confirmation is blocked.",
                 style = MaterialTheme.typography.bodySmall,
-                color = M3_OnErrorContainer
+                color = colors.inkPrimary
             )
         }
     }
@@ -567,44 +375,55 @@ private fun PossibleDuplicateBanner(
     matches: List<DuplicateWindowTransactionSummary>,
     fallbackCurrency: String
 ) {
-    val warningAccent = Color(0xFFE65100)
-    val warningBg = Color(0xFFFFF3E0)
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("review_duplicate_warning_banner"),
-        colors = CardDefaults.cardColors(containerColor = warningBg),
-        border = BorderStroke(1.dp, warningAccent.copy(alpha = 0.5f))
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("review_duplicate_warning_banner"),
+        color = colors.amberSoft.compositeOver(colors.surface),
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        border = BorderStroke(DirectionBRadii.hairline, colors.amber.copy(alpha = 0.5f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "Possible duplicate within 5 minutes",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = warningAccent
+                color = colors.amber
             )
             Text(
                 text = "A similar transaction was saved within 5 minutes. Confirm only if this is a separate transaction, or dismiss it as a duplicate.",
                 style = MaterialTheme.typography.bodySmall,
-                color = ReviewHighlightTextColor
+                color = colors.inkPrimary
             )
             if (matches.isNotEmpty()) {
-                HorizontalDivider(color = warningAccent.copy(alpha = 0.25f))
+                HorizontalDivider(
+                    thickness = DirectionBRadii.hairline,
+                    color = colors.amber.copy(alpha = 0.3f)
+                )
                 Text(
                     text = "Matching recent transaction${if (matches.size == 1) "" else "s"}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ReviewHighlightTextColor
+                    style = AppTypography.eyebrowBold,
+                    color = colors.inkMuted
                 )
                 matches.forEach { match ->
                     Surface(
-                        color = Color.White,
-                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surface,
+                        shape = RoundedCornerShape(DirectionBRadii.chip),
+                        border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -613,15 +432,15 @@ private fun PossibleDuplicateBanner(
                                     text = match.merchant,
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = ReviewHighlightTextColor
+                                    color = colors.inkPrimary
                                 )
                                 val timeText = DateFormat.getTimeInstance(DateFormat.SHORT)
                                     .format(Date(match.occurredAtEpochMs))
                                 Text(
                                     text = "${match.direction.replaceFirstChar(Char::uppercase)} · " +
                                         "${match.accountLabel ?: "Local account"} · $timeText",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFF5F6368)
+                                    style = AppTypography.timestamp,
+                                    color = colors.inkMuted
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
@@ -640,9 +459,8 @@ private fun PossibleDuplicateBanner(
                             }
                             Text(
                                 text = formatted,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = ReviewHighlightTextColor
+                                style = AppTypography.amountCompact,
+                                color = colors.inkPrimary
                             )
                         }
                     }
@@ -653,243 +471,99 @@ private fun PossibleDuplicateBanner(
 }
 
 @Composable
-private fun AccountResolutionSection(
+private fun AmbiguousAccountBanner(
     accountReference: String?,
-    accounts: List<AccountEntity>,
-    isAmbiguousAccount: Boolean,
     ambiguousAccounts: List<AccountEntity>,
-    matchingAccountIds: List<String>,
-    accountMode: ReviewAccountMode,
-    selectedExistingAccountId: String?,
-    onModeSelected: (ReviewAccountMode) -> Unit,
-    onSelectExistingAccount: (String) -> Unit
+    selectedAccountId: String?,
+    onSelectAccount: (String) -> Unit
 ) {
-    var pickerExpanded by remember { mutableStateOf(false) }
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("review_account_resolution_card"),
-        colors = CardDefaults.cardColors(containerColor = M3_SurfaceContainerLow),
-        border = BorderStroke(1.dp, M3_OutlineVariant.copy(alpha = 0.35f))
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("review_account_ambiguous_banner"),
+        color = colors.amberSoft.compositeOver(colors.surface),
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        border = BorderStroke(DirectionBRadii.hairline, colors.amber.copy(alpha = 0.45f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "SAVE TO LOCAL ACCOUNT",
-                style = MaterialTheme.typography.labelSmall,
-                color = M3_OnSurfaceVariant,
-                fontWeight = FontWeight.Bold
+                text = "Multiple local accounts matched ${accountReference ?: "this reference"}.",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.amber
             )
-
-            if (isAmbiguousAccount && ambiguousAccounts.isNotEmpty()) {
-                val warningAccent = Color(0xFFE65100)
-                val warningBg = Color(0xFFFFF3E0)
-                Surface(
-                    color = warningBg,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, warningAccent.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth().testTag("review_account_ambiguous_banner")
+            Text(
+                text = "Choose which account owns this transaction to unblock confirmation.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkPrimary
+            )
+            ambiguousAccounts.forEach { account ->
+                val isSelected = selectedAccountId == account.id
+                OutlinedButton(
+                    onClick = { onSelectAccount(account.id) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("review_ambiguous_account_${account.id}"),
+                    shape = RoundedCornerShape(DirectionBRadii.row),
+                    border = BorderStroke(
+                        DirectionBRadii.hairline,
+                        if (isSelected) colors.vermilion else colors.ruleStrong
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isSelected) {
+                            colors.vermilionSoft.compositeOver(colors.surface)
+                        } else {
+                            colors.surface
+                        },
+                        contentColor = colors.inkPrimary
+                    )
                 ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Multiple local accounts matched ${accountReference ?: "this reference"}.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = warningAccent
-                        )
-                        Text(
-                            text = "Choose which account owns this transaction to unblock confirmation.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ReviewHighlightTextColor
-                        )
-                        ambiguousAccounts.forEach { account ->
-                            val isSelected = accountMode == ReviewAccountMode.EXISTING &&
-                                selectedExistingAccountId == account.id
-                            OutlinedButton(
-                                onClick = { onSelectExistingAccount(account.id) },
-                                modifier = Modifier.fillMaxWidth()
-                                    .testTag("review_ambiguous_account_${account.id}"),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (isSelected) {
-                                        M3_Primary.copy(alpha = 0.14f)
-                                    } else {
-                                        Color.White
-                                    }
-                                )
-                            ) {
-                                Text(
-                                    text = if (isSelected) {
-                                        "Selected: ${account.name} (${account.bank})"
-                                    } else {
-                                        "${account.name} (${account.bank})"
-                                    },
-                                    color = ReviewHighlightTextColor
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (accounts.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = accountMode == ReviewAccountMode.EXISTING,
-                        onClick = { onModeSelected(ReviewAccountMode.EXISTING) },
-                        label = { Text("Existing account") }
-                    )
-                    FilterChip(
-                        selected = accountMode == ReviewAccountMode.CREATE_NEW,
-                        onClick = { onModeSelected(ReviewAccountMode.CREATE_NEW) },
-                        label = { Text("Create new") }
-                    )
-                }
-            }
-
-            if (accountMode == ReviewAccountMode.EXISTING && accounts.isNotEmpty()) {
-                val selectedAccount = accounts.firstOrNull { it.id == selectedExistingAccountId }
-                Box {
-                    OutlinedButton(
-                        onClick = { pickerExpanded = true },
-                        modifier = Modifier.fillMaxWidth().testTag("review_existing_account_picker")
-                    ) {
-                        Text(
-                            selectedAccount?.let { "${it.name} (${it.bank})" }
-                                ?: "Choose an existing account"
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = pickerExpanded,
-                        onDismissRequest = { pickerExpanded = false }
-                    ) {
-                        accounts.forEach { account ->
-                            DropdownMenuItem(
-                                text = { Text("${account.name} (${account.bank})") },
-                                onClick = {
-                                    pickerExpanded = false
-                                    onSelectExistingAccount(account.id)
-                                }
-                            )
-                        }
-                    }
-                }
-                if (selectedAccount != null && !accountReference.isNullOrBlank()) {
-                    val helperText = if (matchingAccountIds.size == 1 &&
-                        matchingAccountIds.first() == selectedAccount.id
-                    ) {
-                        "Matched ${selectedAccount.name} by confirmed alias."
-                    } else {
-                        "Confirming will link $accountReference to ${selectedAccount.name} so future alerts can auto-save."
-                    }
                     Text(
-                        text = helperText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = M3_OnSurfaceVariant
+                        text = if (isSelected) {
+                            "Selected: ${account.name} (${account.bank})"
+                        } else {
+                            "${account.name} (${account.bank})"
+                        }
                     )
                 }
-            } else {
-                Text(
-                    text = if (!accountReference.isNullOrBlank()) {
-                        "A new local account will be created and linked to $accountReference only when you confirm."
-                    } else {
-                        "A new local account will be created only when you confirm."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = M3_OnSurfaceVariant
-                )
             }
         }
     }
 }
 
 @Composable
-private fun CurrencySwitchButton(
-    selectedCurrency: String,
-    onSelectCurrency: (String) -> Unit
+private fun ReviewSecondaryPill(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { expanded = true }) {
-            Text(selectedCurrency)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            CurrencyScaleRegistry.supportedCodes.forEach { code ->
-                DropdownMenuItem(
-                    text = { Text(code) },
-                    onClick = {
-                        expanded = false
-                        onSelectCurrency(code)
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickSourceChoice(
-    field: ReviewField,
-    retained: SmsReviewRetainedEvidence,
-    source: String,
-    working: AutomaticReviewWorking,
-    onAssign: (SmsReviewSourceSpan) -> Unit
-) {
-    val candidates = buildList {
-        retained.slmFields[field.wireName]?.sourceSpan?.let(::add)
-        if (field != ReviewField.COUNTERPARTY) {
-            retained.analyzerSuggestions.filter { it.kind == field.wireName }
-                .mapNotNullTo(this) { it.sourceSpan }
-        }
-    }.filter { span ->
-        span.text.length <= 40 &&
-            SmsReviewGrounding.utf16Range(source, span) != null &&
-            updateAutomaticSelection(field, span, working) != null
-    }.distinctBy { span ->
-        when (field) {
-            ReviewField.AMOUNT ->
-                runCatching { SmsReviewGrounding.minorUnits(span.text, working.currency) }.getOrNull()
-            ReviewField.DIRECTION -> SmsReviewGrounding.inferredDirection(span.text)
-            ReviewField.ACCOUNT -> SmsReviewGrounding.normalizeAccount(span.text)
-            ReviewField.COUNTERPARTY -> SmsReviewGrounding.normalizeText(span.text)
-        }
-    }.take(2)
-    if (candidates.isEmpty()) return
-
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val colors = PocketFinancerTheme.colors
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(DirectionBRadii.row))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        color = colors.surface,
+        shape = RoundedCornerShape(DirectionBRadii.row),
+        border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
-        Text("Use text:")
-        candidates.forEach { span ->
-            AssistChip(onClick = { onAssign(span) }, label = { Text("“${span.text}”") })
-        }
-    }
-}
-
-@Composable
-private fun ReviewFieldRow(
-    field: ReviewField,
-    value: String,
-    assigned: Boolean,
-    onClear: () -> Unit,
-    highlighted: Boolean = assigned
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "${field.label}: $value",
-            Modifier.weight(1f)
-                .background(
-                    if (highlighted) field.highlightColor() else MaterialTheme.colorScheme.surface,
-                    RoundedCornerShape(8.dp)
-                )
-                .padding(8.dp),
-            color = if (highlighted) ReviewHighlightTextColor else M3_OnSurface
+            text = label,
+            color = colors.inkMuted,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
         )
-        if (assigned) TextButton(onClick = onClear) { Text("Clear") }
     }
 }
 
@@ -899,6 +573,9 @@ internal fun formatReviewAmount(minorUnits: Long?, currency: String): String {
     val decimal = BigDecimal.valueOf(amount).movePointLeft(scale).setScale(scale)
     return "Amount: ${currency.uppercase(Locale.ROOT)} ${decimal.toPlainString()}"
 }
+
+internal fun reasonSummary(details: SmsReviewDetails): String =
+    reviewReasonSummary(details.reviewCase.reasonCodesJson)
 
 internal data class AutomaticReviewWorking(
     val amountMinorUnits: Long?,

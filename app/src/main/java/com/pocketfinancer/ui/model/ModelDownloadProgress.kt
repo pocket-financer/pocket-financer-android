@@ -1,6 +1,8 @@
 package com.pocketfinancer.ui.model
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,11 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.pocketfinancer.inference.ModelDownloader
 import com.pocketfinancer.ui.theme.AppTypography
-import com.pocketfinancer.ui.theme.M3_OutlineVariant
-import com.pocketfinancer.ui.theme.M3_OnSurface
-import com.pocketfinancer.ui.theme.M3_OnSurfaceVariant
-import com.pocketfinancer.ui.theme.M3_Primary
-import com.pocketfinancer.ui.theme.M3_SurfaceContainer
+import com.pocketfinancer.ui.theme.DirectionBRadii
+import com.pocketfinancer.ui.theme.PocketFinancerTheme
 
 internal data class ModelDownloadProgressText(
     val isPreparing: Boolean,
@@ -74,11 +73,15 @@ internal fun ModelDownloadProgressPanel(
     label: String = "Downloading model in background...",
     preparingLabel: String = "Preparing model download..."
 ) {
+    val colors = PocketFinancerTheme.colors
     val text = downloadState.toProgressText()
+    val shape = RoundedCornerShape(DirectionBRadii.row)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(M3_SurfaceContainer, RoundedCornerShape(12.dp))
+            .clip(shape)
+            .background(colors.surfaceRecessed)
+            .border(BorderStroke(DirectionBRadii.hairline, colors.rule), shape)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -89,14 +92,14 @@ internal fun ModelDownloadProgressPanel(
         ) {
             Text(
                 text = if (text.isPreparing) preparingLabel else label,
-                color = M3_OnSurface,
+                color = colors.inkPrimary,
                 style = MaterialTheme.typography.labelSmall
             )
             text.percentage?.let { percentage ->
                 Text(
                     text = percentage,
-                    color = M3_Primary,
-                    style = AppTypography.bodySmallBold
+                    color = colors.vermilion,
+                    style = AppTypography.monoBodyBold
                 )
             }
         }
@@ -107,15 +110,15 @@ internal fun ModelDownloadProgressPanel(
         if (text.isPreparing) {
             LinearProgressIndicator(
                 modifier = progressModifier,
-                color = M3_Primary,
-                trackColor = M3_OutlineVariant.copy(alpha = 0.3f)
+                color = colors.vermilion,
+                trackColor = colors.rule
             )
         } else {
             LinearProgressIndicator(
                 progress = { downloadState.progress.coerceIn(0f, 1f) },
                 modifier = progressModifier,
-                color = M3_Primary,
-                trackColor = M3_OutlineVariant.copy(alpha = 0.3f)
+                color = colors.vermilion,
+                trackColor = colors.rule
             )
         }
         text.transferred?.let { transferred ->
@@ -125,13 +128,13 @@ internal fun ModelDownloadProgressPanel(
             ) {
                 Text(
                     text = transferred,
-                    color = M3_OnSurfaceVariant,
+                    color = colors.inkMuted,
                     style = AppTypography.timestamp
                 )
                 text.speed?.let { speed ->
                     Text(
                         text = speed,
-                        color = M3_OnSurfaceVariant,
+                        color = colors.inkMuted,
                         style = AppTypography.timestamp
                     )
                 }
@@ -140,7 +143,7 @@ internal fun ModelDownloadProgressPanel(
         text.eta?.let { eta ->
             Text(
                 text = eta,
-                color = M3_OnSurfaceVariant,
+                color = colors.inkMuted,
                 style = AppTypography.timestamp
             )
         }

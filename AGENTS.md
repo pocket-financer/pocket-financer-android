@@ -9,8 +9,11 @@ Supporting guides:
 - [docs/architecture.md](docs/architecture.md) — module boundaries, consolidated
   SMS pipeline (`pocketfinancer.sms-pipeline/1`), runtime/model identity, and
   encryption/privacy invariants.
-- [docs/design-system.md](docs/design-system.md) — Material 3 typography tokens,
-  `AppTypography` aliases, and spacing grid.
+- [docs/design-system.md](docs/design-system.md) — Direction B ("Rams Counterbalance")
+  Paper Light / Carbon Dark tokens, `AppTypography` aliases, and spacing grid.
+- [docs/direction-b-ux-spec.md](docs/direction-b-ux-spec.md) — Direction B UX
+  specification covering the 3-tab shell, Cash-Flow Heatmap, Vertical Timeline,
+  Unified 4-Field Grounded Editor, and Settings.
 - [docs/testing-and-emulator.md](docs/testing-and-emulator.md) — Gradle unit,
   instrumentation, lint, build, and emulator verification procedures.
 - [docs/releasing.md](docs/releasing.md) — CI/CD controls, Release Please,
@@ -24,7 +27,7 @@ with complete authority over its code and design.
 ## Module Responsibilities
 
 ```text
-:app        Jetpack Compose UI (Material 3 dark theme), navigation, Review, telemetry
+:app        Jetpack Compose Direction B UI (Paper Light & Carbon Dark), 3-tab shell, Review/Edit, Live Inspector
 :pipeline   SMS orchestration (pocketfinancer.sms-pipeline/1), prefilter, validation, routing
 :inference  Process-wide llama.cpp/JNI runtime, NonThinkingOutputGuard, model downloads
 :data       SQLCipher Room v8 database, migrations, repositories, review/feedback store
@@ -69,9 +72,12 @@ with complete authority over its code and design.
    - All tests and developer fixtures must be 100% synthetic (zero real SMS,
      phone numbers, account numbers, or personal file paths).
 4. **Review and live processing transparency**:
-   - Review displays the complete immutable SMS with accessible field highlights
-     and one active native selection. Confirmation is atomic. Corrections append
-     local, revision-bound feedback and never silently become training labels.
+   - Review and Edit share the Unified 4-Field Tap-Word Grounded Editor
+     displaying the complete immutable SMS with multi-word toggleable selection
+     for Merchant, Amount, and Account plus word-grounded Direction with an
+     explicit `Debit | Credit` fallback switch. Confirmation is atomic.
+     Corrections append local, revision-bound feedback and never silently become
+     training labels.
    - Live processing displays observable cumulative structured output and keeps
      advisory analysis, model output, validation, routing, persistence, and user
      corrections distinct. Never invent or display chain of thought.
