@@ -3,6 +3,7 @@ package com.pocketfinancer.pipeline.sms
 import android.content.Context
 import com.pocketfinancer.data.repository.GroundedAccountResolution
 import com.pocketfinancer.data.repository.GroundedAccountResolver
+import com.pocketfinancer.data.repository.SmsAutomaticDuplicateWindowConflict
 import com.pocketfinancer.data.repository.SmsAutomaticPersistenceConflict
 import com.pocketfinancer.data.repository.SmsAutomaticTransactionInput
 import com.pocketfinancer.data.repository.SmsOperationClaim
@@ -27,7 +28,10 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
@@ -46,6 +50,16 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
     private val snapshotFactory: SmsOperationSnapshotFactory
 ) : SmsProcessingCoordinator {
     private val analyzer = StructuralSmsAnalyzer()
+    private val modelDigestCache = object : LinkedHashMap<ModelDigestCacheKey, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ModelDigestCacheKey, String>?): Boolean =
+            size > 16
+    }
+
+    private data class ModelDigestCacheKey(
+        val canonicalPath: String,
+        val length: Long,
+        val lastModified: Long
+    )
 
     override suspend fun process(
         source: AdmittedMessageRef,
@@ -117,7 +131,10 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
             val heartbeat = launchHeartbeat(claim)
             try {
                 processOwned(source, operation, claim, observer, preferredLease)
-            } catch (_: CancellationException) {
+            } catch (cancelled: CancellationException) {
+                if (!currentCoroutineContext().isActive) {
+                    throw cancelled
+                }
                 withContext(NonCancellable) {
                     val stopped = store.requestStop(operation.operationId, System.currentTimeMillis())
                     SmsProcessingOutcome.Stopped(
@@ -154,7 +171,9 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
                     }
                 }
             } finally {
-                heartbeat.cancel()
+                withContext(NonCancellable) {
+                    heartbeat.cancelAndJoin()
+                }
             }
         }
     }
@@ -290,7 +309,14 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
                 listOf("operation_interrupted"),
                 observer
             )
-            throw CancellationException("operation interrupted")
+            val stopped = withContext(NonCancellable) {
+                store.requestStop(operation.operationId, System.currentTimeMillis())
+            }
+            return SmsProcessingOutcome.Stopped(
+                operation.operationId,
+                stopped.reviewCaseId,
+                if (stopped.committed) "already_committed" else "processing_cancelled"
+            )
         }
         val raw = runtimeResult.rawOutput
         if (raw == null) {
@@ -468,7 +494,10 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         val gate = SmsProcessingJson.gate(false, accountReason, "clear")
         val account = SmsProcessingJson.account(GroundedAccountResolution.Missing, "")
         val duplicate = SmsProcessingJson.duplicate(
-            "clear", operation.configuration.sourceId, operation.stableEventId, null
+            "clear",
+            operation.configuration.sourceId,
+            operation.stableEventId,
+            SmsProcessingStore.sha256("not-posted")
         )
         recordResult(
             claim,
@@ -547,6 +576,7 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
             direction = normalized.direction,
             minorUnits = normalized.minorUnits,
             currency = normalized.currency,
+            primaryCurrency = operation.configuration.primaryCurrency,
             occurredAtEpochMs = operation.configuration.receivedTimestampEpochMs,
             duplicateWindowMs = SmsContractAssets.DUPLICATE_WINDOW_MS
         )
@@ -632,6 +662,7 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
                     occurredAtEpochMs = operation.configuration.receivedTimestampEpochMs,
                     timestampProvenance = operation.configuration.receivedTimestampProvenance,
                     modelIdentifier = requireNotNull(operation.configuration.modelIdentifier),
+                    primaryCurrency = operation.configuration.primaryCurrency,
                     processingResultJson = resultJson,
                     transactionFingerprint = fingerprint,
                     checksJson = SmsProcessingJson.checksJson(true, null, "clear"),
@@ -646,6 +677,23 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: SmsAutomaticDuplicateWindowConflict) {
+            settlePersistenceFailure(
+                claim,
+                operation,
+                analysis,
+                normalized,
+                accountJson,
+                SmsProcessingJson.duplicate(
+                    "possible_duplicate",
+                    operation.configuration.sourceId,
+                    operation.stableEventId,
+                    fingerprint
+                ),
+                fingerprint,
+                "duplicate_possible",
+                observer
+            )
         } catch (_: SmsAutomaticPersistenceConflict) {
             settlePersistenceFailure(
                 claim,
@@ -817,7 +865,19 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
             return SmsModelIdentity(false, model.modelId, null)
         }
         return runCatching {
-            SmsModelIdentity(true, model.modelId, sha256File(file))
+            val canonical = file.canonicalFile
+            val key = ModelDigestCacheKey(
+                canonicalPath = canonical.path,
+                length = canonical.length(),
+                lastModified = canonical.lastModified()
+            )
+            val cached = synchronized(modelDigestCache) { modelDigestCache[key] }
+            val sha256 = cached ?: sha256File(canonical).also { computed ->
+                synchronized(modelDigestCache) {
+                    modelDigestCache[key] = computed
+                }
+            }
+            SmsModelIdentity(true, model.modelId, sha256)
         }.getOrElse { SmsModelIdentity(false, model.modelId, null) }
     }
 
@@ -838,9 +898,16 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         claim: SmsOperationClaim
     ): Job = launch {
         var current = claim
-        while (true) {
+        while (isActive) {
             delay(SmsProcessingStore.CLAIM_HEARTBEAT_MS)
-            current = store.heartbeat(current, System.currentTimeMillis())
+            try {
+                current = store.heartbeat(current, System.currentTimeMillis())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IllegalStateException) {
+                // Operation settled or ownership was lost concurrently; stop ticking.
+                break
+            }
         }
     }
 

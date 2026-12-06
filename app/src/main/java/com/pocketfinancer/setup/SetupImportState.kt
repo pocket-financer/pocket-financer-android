@@ -51,6 +51,7 @@ data class SetupImportState(
     val recentProcessedCount: Int = 0,
     val recentSavedCount: Int = 0,
     val recentRejectedCount: Int = 0,
+    val recentRetainedReviewCount: Int = 0,
     val recentFailedCount: Int = 0,
     val lastSuccessfulRecentScanMillis: Long? = null,
     val emptyReason: SetupEmptyReason? = null,

@@ -96,6 +96,7 @@ internal object SmsProcessingJson {
         sender, Normalizer.Form.NFKC
     ).trim().lowercase(Locale.ROOT)
         .replace(Regex("^[a-z]{2}-", RegexOption.IGNORE_CASE), "")
+        .trim()
         .replace(Regex("[0-9]+"), "#")
         .ifBlank { "unknown" }
 
@@ -199,7 +200,7 @@ internal object SmsProcessingJson {
             !posted -> "persistence_not_posted"
             accountReason != null -> accountReason
             duplicateReason != null -> duplicateReason
-            else -> "persistence_eligible"
+            else -> "persistence_all_gates_passed"
         }
         return JSONObject()
             .put("result", result)
@@ -215,7 +216,7 @@ internal object SmsProcessingJson {
 
     fun persistenceFailureGate(reason: String): JSONObject {
         val values = checks(posted = true, accountReason = null, duplicateStatus = "clear")
-        values.put(check("atomic_transaction_write", false, reason))
+        values.put(check("operation_integrity", false, reason))
         return JSONObject()
             .put("result", "review_required")
             .put("primary_reason", reason)

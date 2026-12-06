@@ -52,13 +52,20 @@ class HomeSmsIntakeBoundaryTest {
     @Test
     fun `recent scan delegates every saved decision and retains uncertain source evidence`() = runTest {
         val saved = message("saved-provider")
+        val tombstoned = message("tombstoned-provider")
+        val openReview = message("open-review-provider")
         val distinctProvider = message("other-provider")
         val providerLess = message(null)
         val conflict = saved.copy(body = "Different invented alert")
-        val input = listOf(saved, distinctProvider, providerLess, providerLess, conflict)
+        val input = listOf(saved, tombstoned, openReview, distinctProvider, providerLess, providerLess, conflict)
         coEvery { smsRepository.fetchHistory(any(), any(), any()) } returns input
-        coEvery { pipeline.hasVerifiedSavedSource(any()) } coAnswers {
-            arg<SmsReader.SmsMessage>(0) == saved
+        coEvery { pipeline.discoveryDisposition(any()) } coAnswers {
+            when (arg<SmsReader.SmsMessage>(0)) {
+                saved -> PipelineService.DiscoverySourceDisposition.ALREADY_SAVED
+                tombstoned -> PipelineService.DiscoverySourceDisposition.TOMBSTONED
+                openReview -> PipelineService.DiscoverySourceDisposition.OPEN_REVIEW
+                else -> PipelineService.DiscoverySourceDisposition.PROCESS
+            }
         }
 
         manager.checkForUnsyncedSms()
@@ -68,7 +75,7 @@ class HomeSmsIntakeBoundaryTest {
         assertEquals(HomeSyncState.RecentScanOutcome.SUCCESS, manager.syncState.value.recentScanOutcome)
         assertEquals(4, setup.state.value.recentEligibleCandidateCount)
         input.distinct().forEach { message ->
-            coVerify(exactly = input.count { it == message }) { pipeline.hasVerifiedSavedSource(message) }
+            coVerify(exactly = input.count { it == message }) { pipeline.discoveryDisposition(message) }
         }
         coVerify(exactly = 0) { runtime.acquire(any(), any()) }
         coVerify(exactly = 0) { pipeline.processSingle(any(), observer = any(), trigger = any()) }
@@ -78,7 +85,7 @@ class HomeSmsIntakeBoundaryTest {
     @Test
     fun `cancelled discovery releases admission without publishing successful coverage`() = runTest {
         coEvery { smsRepository.fetchHistory(any(), any(), any()) } returns listOf(message("provider"))
-        coEvery { pipeline.hasVerifiedSavedSource(any()) } throws CancellationException("Invented interruption")
+        coEvery { pipeline.discoveryDisposition(any()) } throws CancellationException("Invented interruption")
 
         assertFailsWith<CancellationException> { manager.checkForUnsyncedSms() }
 

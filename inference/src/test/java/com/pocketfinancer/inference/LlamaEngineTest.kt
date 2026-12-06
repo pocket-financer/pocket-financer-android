@@ -68,39 +68,49 @@ class LlamaEngineTest {
     }
 
     @Test
-    fun `model storage directory and session file naming follow contract`() {
-        assertEquals("qwen3-1.7b-Q8_0.gguf", LlamaEngine.MODEL_FILENAME)
-
+    fun `model storage directory follows contract`() {
         val storageDir = llamaEngine.getModelStorageDir()
         assertTrue(storageDir.exists())
         assertEquals("models", storageDir.name)
 
-        val sessionFile = llamaEngine.getSessionFile("abcd1234")
-        val expectedName = "session_qwen3-1_7b-Q8_0_gguf_abcd1234.bin"
+        val storage = DefaultSlmModelStorage(mockContext)
+        val spec = SlmModelSpec(
+            modelId = "qwen3-1.7b",
+            modelPath = File(storageDir, "Qwen3-1.7B-Q8_0.gguf").absolutePath
+        )
+        val modelFileName = File(spec.modelPath).name
+        val sessionFile = storage.sessionFile(modelFileName, "abcd1234")
+        val expectedName = "session_Qwen3-1_7B-Q8_0_gguf_abcd1234.bin"
         assertEquals(expectedName, sessionFile.name)
         assertEquals(File(storageDir, expectedName).absolutePath, sessionFile.absolutePath)
     }
 
     @Test
-    fun `deleteStaleSessions removes stale sessions while preserving active and non-session files`() {
+    fun `SlmModelStorage deleteStaleSessions removes stale sessions while preserving active and non-session files`() {
         val storageDir = llamaEngine.getModelStorageDir()
-        val prefix = "session_qwen3-1_7b-Q8_0_gguf_"
+        val storage = DefaultSlmModelStorage(mockContext)
+        val spec = SlmModelSpec(
+            modelId = "qwen3-1.7b",
+            modelPath = File(storageDir, "Qwen3-1.7B-Q8_0.gguf").absolutePath
+        )
+        val modelFileName = File(spec.modelPath).name
+        val prefix = "session_Qwen3-1_7B-Q8_0_gguf_"
 
         // Empty directory is a safe no-op.
-        llamaEngine.deleteStaleSessions("activehash")
+        storage.deleteStaleSessions(modelFileName, "activehash")
 
         val stale = File(storageDir, "${prefix}stale.bin").apply { createNewFile() }
         val active = File(storageDir, "${prefix}activehash.bin").apply { createNewFile() }
         val other = File(storageDir, "other_file.txt").apply { createNewFile() }
 
-        llamaEngine.deleteStaleSessions("activehash")
+        storage.deleteStaleSessions(modelFileName, "activehash")
 
         assertFalse(stale.exists())
         assertTrue(active.exists())
         assertTrue(other.exists())
 
         // Passing null clears all session files but leaves non-session files intact.
-        llamaEngine.deleteStaleSessions(null)
+        storage.deleteStaleSessions(modelFileName, null)
 
         assertFalse(active.exists())
         assertTrue(other.exists())

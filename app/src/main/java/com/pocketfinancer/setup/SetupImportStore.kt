@@ -411,6 +411,8 @@ class SetupImportStore private constructor(
                 preferences.getInt(KEY_RECENT_SAVED_COUNT, 0),
             recentRejectedCount =
                 preferences.getInt(KEY_RECENT_REJECTED_COUNT, 0),
+            recentRetainedReviewCount =
+                preferences.getInt(KEY_RECENT_RETAINED_REVIEW_COUNT, 0),
             recentFailedCount =
                 preferences.getInt(KEY_RECENT_FAILED_COUNT, 0),
             lastSuccessfulRecentScanMillis =
@@ -503,6 +505,10 @@ class SetupImportStore private constructor(
                 KEY_RECENT_REJECTED_COUNT,
                 normalized.recentRejectedCount
             )
+            .putInt(
+                KEY_RECENT_RETAINED_REVIEW_COUNT,
+                normalized.recentRetainedReviewCount
+            )
             .putInt(KEY_RECENT_FAILED_COUNT, normalized.recentFailedCount)
             .putNullableLong(
                 KEY_LAST_SUCCESSFUL_RECENT_SCAN,
@@ -572,6 +578,7 @@ class SetupImportStore private constructor(
         recentProcessedCount = recentProcessedCount.coerceAtLeast(0),
         recentSavedCount = recentSavedCount.coerceAtLeast(0),
         recentRejectedCount = recentRejectedCount.coerceAtLeast(0),
+        recentRetainedReviewCount = recentRetainedReviewCount.coerceAtLeast(0),
         recentFailedCount = recentFailedCount.coerceAtLeast(0),
         processedCount = processedCount.coerceAtLeast(0),
         savedCount = savedCount.coerceAtLeast(0),
@@ -634,6 +641,8 @@ class SetupImportStore private constructor(
             "setup_import_recent_saved_count"
         private const val KEY_RECENT_REJECTED_COUNT =
             "setup_import_recent_rejected_count"
+        private const val KEY_RECENT_RETAINED_REVIEW_COUNT =
+            "setup_import_recent_retained_review_count"
         private const val KEY_RECENT_FAILED_COUNT =
             "setup_import_recent_failed_count"
         private const val KEY_LAST_SUCCESSFUL_RECENT_SCAN =

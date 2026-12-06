@@ -117,9 +117,9 @@ data class SlmTier(
  *
  * Priority logic:
  * 1. Gemma 4 E2B Q8_0  — if 8GB+ RAM AND high-performance CPU (highest quality)
- * 2. Gemma 4 E2B Q4_K_M — if 6GB+ RAM (balanced alternative)
+ * 2. Gemma 4 E2B Q4_K_M — if 6GB+ RAM AND high-performance CPU (balanced alternative)
  * 3. Qwen3-1.7B Q8_0    — if 4GB+ RAM AND high-performance CPU
- * 4. Qwen3-1.7B Q4_K_M  — if 3.5GB+ RAM
+ * 4. Qwen3-1.7B Q4_K_M  — if 3.5GB+ RAM AND high-performance CPU
  * 5. Qwen3-0.6B Q8_0    — if 2.5GB+ RAM (lightweight fallback)
  * 6. null               — if < 2.5GB RAM (BLOCKED)
  *

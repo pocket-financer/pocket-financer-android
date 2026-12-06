@@ -5,7 +5,9 @@ import com.pocketfinancer.setup.SetupImportState
 import com.pocketfinancer.setup.SetupImportStatus
 import com.pocketfinancer.sms.SmsReader
 import com.pocketfinancer.ui.smsprocessing.SmsPipelinePhase
+import com.pocketfinancer.ui.smsprocessing.SmsPipelineTone
 import com.pocketfinancer.ui.smsprocessing.SmsProcessingTarget
+import com.pocketfinancer.ui.smsprocessing.SmsTelemetryStatus
 import com.pocketfinancer.ui.smsprocessing.ownsManualProcessingTarget
 import com.pocketfinancer.ui.smsprocessing.toSmsPipelineCardUiModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -444,5 +446,59 @@ class ManualSmsSyncStateTest {
         assertFalse(recovered.recentProcessingNeedsAttention)
         assertEquals(4_000L, recentScanProviderMaxDate(recovered, 7, 4_000L))
         assertSame(scanned, scanned.withRecentProcessingProgress(terminal, merged.scannedCandidateKeys, 2_999L))
+    }
+
+    @Test
+    fun `retained_review is terminal, privacy scrubbed, and cleanly represented in cards and telemetry`() {
+        val raw = SyncSmsItem(
+            id = "rev-1",
+            sender = "AX-HDFCBK",
+            body = "Secret SMS body INR 500 debited",
+            date = 1_000L,
+            status = "syncing"
+        )
+        val scrubbed = raw.withPrivacySafeStatus("retained_review")
+        assertEquals("retained_review", scrubbed.status)
+        assertEquals("", scrubbed.body)
+        assertFalse(scrubbed.hasDiagnosticSourceEvidence())
+
+        val scanned = SetupImportState(status = SetupImportStatus.READY).withSuccessfulRecentScan(
+            scanWindowDays = 7,
+            providerMaxDate = 2_000L,
+            completedAt = 3_000L,
+            providerMessageCount = 1,
+            eligibleCandidateCount = 1
+        )
+        val progress = scanned.withRecentProcessingProgress(
+            queue = listOf(scrubbed),
+            candidateKeys = setOf("rev-1"),
+            expectedScanCompletedAt = 3_000L
+        )
+        assertEquals(1, progress.recentProcessedCount)
+        assertEquals(1, progress.recentRetainedReviewCount)
+        assertFalse(progress.hasIncompleteRecentProcessing)
+        assertFalse(progress.recentProcessingNeedsAttention)
+
+        val card = HomeSyncState(
+            status = HomeSyncState.Status.DONE,
+            queue = listOf(scrubbed)
+        ).toSmsPipelineCardUiModel()!!
+        assertEquals(SmsPipelinePhase.COMPLETE, card.phase)
+        assertEquals(SmsPipelineTone.SUCCESS, card.tone)
+        assertEquals("REVIEW", card.badge)
+        assertEquals("Sync complete · review needed", card.title)
+        assertTrue(card.detail.contains("1 for review"))
+        assertFalse(card.detail.contains("incomplete"))
+        assertEquals("Saved for your review", card.stepValue)
+
+        assertEquals(SmsTelemetryStatus.RETAINED_REVIEW, SmsTelemetryStatus.fromStorageStatus("retained_review"))
+        val notification = manualSyncTerminalNotificationCopy(
+            saved = 1,
+            rejected = 1,
+            failed = 0,
+            retainedReview = 2
+        )
+        assertEquals("SMS Sync Complete", notification.title)
+        assertTrue(notification.text.contains("2 for review"))
     }
 }

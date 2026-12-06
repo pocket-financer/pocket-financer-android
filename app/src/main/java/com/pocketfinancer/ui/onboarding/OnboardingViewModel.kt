@@ -24,12 +24,6 @@ enum class OnboardingStep {
     COMPLETED
 }
 
-data class ExtractedTxPreview(
-    val amount: Double,
-    val merchant: String,
-    val type: String
-)
-
 data class OnboardingUiState(
     val step: OnboardingStep = OnboardingStep.WELCOME,
     val hasPermissions: Boolean = false,

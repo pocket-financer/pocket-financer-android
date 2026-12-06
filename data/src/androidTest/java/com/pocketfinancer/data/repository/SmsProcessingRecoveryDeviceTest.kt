@@ -75,9 +75,9 @@ class SmsProcessingRecoveryDeviceTest {
         val reviewId = store.retainForReview(claim, listOf("runtime_unavailable"), 1_002)
         val command = SmsReviewCommand(
             UUID.randomUUID().toString(), reviewId, 0, SmsReviewAction.SAVE_DRAFT,
-            listOf(SmsFieldCorrection("amount_minor_units",
+            listOf(SmsFieldCorrection("amount",
                 SmsFieldGroundingClassification.SUPPLIED_MANUAL_UNGROUNDED_VALUE,
-                null, null, null, "12345"))
+                null, null, null, """{"minor_units":12345,"currency":"INR"}"""))
         )
         reviewRepository().resolve(command, 1_003)
         database.close()
@@ -94,23 +94,61 @@ class SmsProcessingRecoveryDeviceTest {
     }
 
     @Test fun completeManualCorrectionDoesNotRequireModelProposal() = runBlocking {
-        val operation = admit()
+        val smsBody = "INR 123.45 sent from XX1234 to Invented shop."
+        val operation = admit(rawMessage = smsBody)
         val claim = store.claim(operation.id, 1_001)
         val reviewId = store.retainForReview(claim, listOf("runtime_unavailable"), 1_002)
         val accountId = UUID.randomUUID().toString()
         database.accountDao().insert(com.pocketfinancer.data.db.entity.AccountEntity(
             accountId, "Invented account", "Test bank", "manual"))
-        val values = mapOf("amount_minor_units" to "12345", "currency" to "\"INR\"",
-            "direction" to "\"debit\"", "counterparty" to "\"Invented shop\"",
-            "account_id" to "\"$accountId\"", "occurred_at_epoch_ms" to "1000")
-        val command = SmsReviewCommand(UUID.randomUUID().toString(), reviewId, 0,
-            SmsReviewAction.CORRECT, values.map { (field, value) ->
-                SmsFieldCorrection(field, SmsFieldGroundingClassification.SUPPLIED_MANUAL_UNGROUNDED_VALUE,
-                    null, null, null, value)
-            })
+        val corrections = listOf(
+            SmsFieldCorrection(
+                "amount",
+                SmsFieldGroundingClassification.SUPPLIED_SOURCE_SUPPORTED_CANDIDATE_MISS,
+                null,
+                null,
+                """{"start_scalar":0,"end_scalar":10,"text":"INR 123.45"}""",
+                """{"minor_units":12345,"currency":"INR"}"""
+            ),
+            SmsFieldCorrection(
+                "direction",
+                SmsFieldGroundingClassification.SUPPLIED_MANUAL_UNGROUNDED_VALUE,
+                null,
+                null,
+                null,
+                "\"debit\""
+            ),
+            SmsFieldCorrection(
+                "account",
+                SmsFieldGroundingClassification.SUPPLIED_SOURCE_SUPPORTED_CANDIDATE_MISS,
+                null,
+                null,
+                """{"start_scalar":21,"end_scalar":27,"text":"XX1234"}""",
+                """{"reference":"1234"}"""
+            ),
+            SmsFieldCorrection(
+                "counterparty",
+                SmsFieldGroundingClassification.SUPPLIED_SOURCE_SUPPORTED_CANDIDATE_MISS,
+                null,
+                null,
+                """{"start_scalar":31,"end_scalar":44,"text":"Invented shop"}""",
+                "\"invented shop\""
+            ),
+            SmsFieldCorrection(
+                "account_id",
+                SmsFieldGroundingClassification.SUPPLIED_MANUAL_UNGROUNDED_VALUE,
+                null,
+                null,
+                null,
+                "\"$accountId\""
+            )
+        )
+        val command = SmsReviewCommand(
+            UUID.randomUUID().toString(), reviewId, 0, SmsReviewAction.CORRECT, corrections
+        )
         // Partial correction must remain uncommitted, with no feedback revision advance.
         assertTrue(runCatching {
-            reviewRepository().resolve(command.copy(corrections = command.corrections.dropLast(1)), 1_003)
+            reviewRepository().resolve(command.copy(corrections = command.corrections.drop(1)), 1_003)
         }.isFailure)
         assertEquals(0L, reviewRepository().details(reviewId).reviewCase.revision)
         assertTrue(runCatching {
@@ -120,7 +158,9 @@ class SmsProcessingRecoveryDeviceTest {
         listOf("1.5", "9223372036854775808", "\"12345\"").forEach { invalidAmount ->
             assertTrue(runCatching {
                 reviewRepository().resolve(command.copy(corrections = command.corrections.map {
-                    if (it.field == "amount_minor_units") it.copy(newValueJson = invalidAmount) else it
+                    if (it.field == "amount") {
+                        it.copy(newValueJson = """{"minor_units":$invalidAmount,"currency":"INR"}""")
+                    } else it
                 }), 1_003)
             }.isFailure)
         }
@@ -132,8 +172,8 @@ class SmsProcessingRecoveryDeviceTest {
         val transaction = database.transactionDao().getBySourceEvent(operation.sourceId, operation.stableEventId)!!
         assertEquals(12345L, transaction.exactMinorUnits)
         assertEquals("INR", transaction.currencyCode)
-        assertEquals("user_supplied", transaction.currencyProvenance)
-        assertEquals("user_corrected_time", transaction.timestampProvenance)
+        assertEquals("review_source_span", transaction.currencyProvenance)
+        assertEquals("platform_received_read_only", transaction.timestampProvenance)
         assertNull(database.smsProcessingDao().getReconstructedResult(operation.id))
         assertEquals(1, database.transactionRevisionDao().getHistory(transaction.id).size)
         assertTrue(reviewRepository().resolve(command, 1_005).replayed)
@@ -180,7 +220,7 @@ class SmsProcessingRecoveryDeviceTest {
         assertEquals(1_000L, saved.exactMinorUnits)
         assertEquals(1, database.transactionRevisionDao().getHistory(saved.id).size)
         assertEquals("persisted", database.smsProcessingDao().getOperation(first.id)?.state)
-        assertEquals("persist", database.smsProcessingDao().getPersistenceDecision(first.id)?.result)
+        assertEquals("eligible", database.smsProcessingDao().getPersistenceDecision(first.id)?.result)
 
         val retry = first.copy(
             id = UUID.randomUUID().toString(), parentOperationId = first.id,
@@ -261,9 +301,9 @@ class SmsProcessingRecoveryDeviceTest {
         reviewRepository().resolve(SmsReviewCommand(
             UUID.randomUUID().toString(), firstReviewId, 0, SmsReviewAction.SAVE_DRAFT,
             listOf(SmsFieldCorrection(
-                "amount_minor_units",
+                "amount",
                 SmsFieldGroundingClassification.SUPPLIED_MANUAL_UNGROUNDED_VALUE,
-                null, null, null, "123"))
+                null, null, null, """{"minor_units":123,"currency":"INR"}"""))
         ), 1_003)
         database.close()
         open()
@@ -333,7 +373,7 @@ class SmsProcessingRecoveryDeviceTest {
         return SmsProcessingOperationEntity(
             UUID.randomUUID().toString(), sourceId, null, UUID.randomUUID().toString(),
             "realtime", "{}", SmsProcessingStore.sha256("{}"),
-            "pocketfinancer.sms-pipeline/1", "admitted", 0, null, 0, null,
+            "pocketfinancer.sms-pipeline/1", "ready", 0, null, 0, null,
             1_000, 1_000, null, null, 0
         ).also { store.createOperation(it) }
     }
@@ -341,14 +381,47 @@ class SmsProcessingRecoveryDeviceTest {
     private fun reviewRepository() = SmsReviewRepository(database, database.smsProcessingDao(),
         database.transactionDao(), database.transactionRevisionDao(), database.accountDao())
 
-    private suspend fun admit(): SmsProcessingOperationEntity {
+    private suspend fun admit(
+        rawMessage: String = "Invented payment alert for recovery testing."
+    ): SmsProcessingOperationEntity {
         val sourceId = UUID.randomUUID().toString()
+        val operationId = UUID.randomUUID().toString()
+        val payload = org.json.JSONObject()
+            .put("contract", "pocketfinancer.sms-pipeline/1")
+            .put("contract_release", org.json.JSONObject().put("release_id", "pocketfinancer.sms-pipeline/1"))
+            .put("currency_context", org.json.JSONObject().put("primary_currency", "INR"))
+            .put("extractor", org.json.JSONObject().put("model_identifier", "deterministic-device-fixture"))
+            .put("operation_id", operationId)
+            .put("persistence_policy", org.json.JSONObject().put("rollout_mode", "automatic"))
+            .put(
+                "received_timestamp",
+                org.json.JSONObject()
+                    .put("epoch_ms", 1_000L)
+                    .put("provenance", "platform_received")
+                    .put("read_only", true)
+            )
+            .put("source_ref_hash", SmsProcessingStore.sha256(sourceId))
+        val configHash = SmsProcessingStore.sha256(canonicalJson(payload))
+        val configJson = canonicalJson(payload.put("config_hash", configHash))
         store.admitSource(AdmittedSmsSourceEntity(sourceId, "synthetic", sourceId, null,
-            SmsProcessingStore.sha256(sourceId), null, "TEST", "Invented payment alert for recovery testing.",
+            SmsProcessingStore.sha256(sourceId), null, "TEST", rawMessage,
             1_000, 1, "diagnostic", UUID.randomUUID().toString(), 1_000, "retained"))
-        return SmsProcessingOperationEntity(UUID.randomUUID().toString(), sourceId, null,
-            UUID.randomUUID().toString(), "diagnostic", "{}", SmsProcessingStore.sha256("{}"),
-            "native-integration-v1", "admitted", 0, null, 0, null, 1_000, 1_000, null, null, 0)
+        return SmsProcessingOperationEntity(operationId, sourceId, null,
+            UUID.randomUUID().toString(), "diagnostic", configJson, configHash,
+            "pocketfinancer.sms-pipeline/1", "ready", 0, null, 0, null, 1_000, 1_000, null, null, 0)
             .also { store.createOperation(it) }
+    }
+
+    private fun canonicalJson(value: Any?): String = when (value) {
+        null, org.json.JSONObject.NULL -> "null"
+        is org.json.JSONObject -> value.keys().asSequence().toList().sorted().joinToString(
+            prefix = "{", postfix = "}", separator = ","
+        ) { key -> "${org.json.JSONObject.quote(key)}:${canonicalJson(value.get(key))}" }
+        is org.json.JSONArray -> (0 until value.length()).joinToString(
+            prefix = "[", postfix = "]", separator = ","
+        ) { canonicalJson(value.get(it)) }
+        is String -> org.json.JSONObject.quote(value)
+        is Boolean, is Int, is Long -> value.toString()
+        else -> error("Unsupported canonical JSON value")
     }
 }

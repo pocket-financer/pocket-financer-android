@@ -65,7 +65,8 @@ data class SyncSmsItem(
 internal val SOURCE_EVIDENCE_DISCARDED_STATUSES = setOf(
     "synced",
     "already_saved",
-    "filtered_out"
+    "filtered_out",
+    "retained_review"
 )
 
 /**
@@ -90,6 +91,13 @@ internal fun SyncSmsItem.withPrivacySafeStatus(status: String): SyncSmsItem =
         )
         "filtered_out" -> copy(
             sender = "Rejected alert",
+            body = "",
+            status = status,
+            parsedAmount = null,
+            parsedMerchant = null
+        )
+        "retained_review" -> copy(
+            sender = "Saved for review",
             body = "",
             status = status,
             parsedAmount = null,
@@ -692,7 +700,8 @@ class HomeSyncManager @Inject constructor(
                 for (message in rawMessages) {
                     ensureRunCanContinue(runId)
                     if (
-                        !pipelineService.hasVerifiedSavedSource(message)
+                        pipelineService.discoveryDisposition(message) ==
+                        PipelineService.DiscoverySourceDisposition.PROCESS
                     ) {
                         unsyncedMessages += message
                     }
@@ -1497,7 +1506,13 @@ internal fun settledManualSyncCancellation(
     )
 }
 
-private val TERMINAL_ITEM_STATUSES = setOf("synced", "already_saved", "filtered_out", "error")
+private val TERMINAL_ITEM_STATUSES = setOf(
+    "synced",
+    "already_saved",
+    "filtered_out",
+    "retained_review",
+    "error"
+)
 
 internal fun SetupImportState.withRecentProcessingProgress(
     queue: List<SyncSmsItem>,
@@ -1510,6 +1525,7 @@ internal fun SetupImportState.withRecentProcessingProgress(
         recentProcessedCount = tracked.count { it.status in TERMINAL_ITEM_STATUSES },
         recentSavedCount = tracked.count { it.status == "synced" || it.status == "already_saved" },
         recentRejectedCount = tracked.count { it.status == "filtered_out" },
+        recentRetainedReviewCount = tracked.count { it.status == "retained_review" },
         recentFailedCount = tracked.count { it.status == "error" }
     )
 }
@@ -1537,6 +1553,7 @@ internal fun SetupImportState.withSuccessfulRecentScan(
         recentProcessedCount = 0,
         recentSavedCount = 0,
         recentRejectedCount = 0,
+        recentRetainedReviewCount = 0,
         recentFailedCount = 0,
         lastSuccessfulRecentScanMillis = completedAt,
         actionableError = null

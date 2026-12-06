@@ -3,27 +3,6 @@ package com.pocketfinancer.pipeline.sms
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal fun groundedSelectorPayload(source: String, analysis: SmsAnalysis): String {
-    val candidates = JSONArray()
-    analysis.candidates.forEach { candidate ->
-        val item = JSONObject()
-            .put("id", candidate.id)
-            .put("kind", candidate.kind.wireValue)
-            .put("clause", candidate.clauseId ?: JSONObject.NULL)
-            .put("absent", candidate.explicitAbsence)
-        candidate.evidence?.let { item.put("evidence", it.text) }
-        candidate.value["direction"]?.let { item.put("direction", it) }
-        candidates.put(item)
-    }
-    return CanonicalAndroidJson.stringify(
-        JSONObject()
-            .put("contract", "pocketfinancer.grounded-candidate-selector-input/1")
-            .put("analysis_id", analysis.analysisId)
-            .put("message", source)
-            .put("candidates", candidates)
-    )
-}
-
 internal fun SmsAnalysis.canonicalJson(): String = CanonicalAndroidJson.stringify(
     JSONObject()
         .put("analysis_id", analysisId)

@@ -466,14 +466,18 @@ class SyncService : Service() {
                         val totalSkipped = terminalState.queue.count {
                             it.status == "filtered_out"
                         }
+                        val totalRetainedReview = terminalState.queue.count {
+                            it.status == "retained_review"
+                        }
                         val totalErrors = terminalState.queue.count {
                             it.status == "error"
                         }
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         showCompletionNotification(
-                            totalSynced,
-                            totalSkipped,
-                            totalErrors
+                            synced = totalSynced,
+                            skipped = totalSkipped,
+                            errors = totalErrors,
+                            retainedReview = totalRetainedReview
                         )
                     }
                     if (completed) break
@@ -653,12 +657,18 @@ class SyncService : Service() {
         notifySafely(nm, notification)
     }
 
-    private fun showCompletionNotification(synced: Int, skipped: Int, errors: Int) {
+    private fun showCompletionNotification(
+        synced: Int,
+        skipped: Int,
+        errors: Int,
+        retainedReview: Int = 0
+    ) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val copy = manualSyncTerminalNotificationCopy(
             saved = synced,
             rejected = skipped,
-            failed = errors
+            failed = errors,
+            retainedReview = retainedReview
         )
 
         val builder = NotificationCompat.Builder(this, SmsNotificationHelper.CHANNEL_ID)
@@ -844,11 +854,13 @@ internal data class ManualSyncTerminalNotificationCopy(
 internal fun manualSyncTerminalNotificationCopy(
     saved: Int,
     rejected: Int,
-    failed: Int
+    failed: Int,
+    retainedReview: Int = 0
 ): ManualSyncTerminalNotificationCopy {
-    require(saved >= 0 && rejected >= 0 && failed >= 0)
+    require(saved >= 0 && rejected >= 0 && failed >= 0 && retainedReview >= 0)
     val text = buildString {
         append("$saved saved locally")
+        if (retainedReview > 0) append(", $retainedReview for review")
         if (rejected > 0) append(", $rejected rejected")
         if (failed > 0) {
             append(

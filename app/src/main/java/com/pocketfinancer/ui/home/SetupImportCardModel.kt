@@ -63,6 +63,7 @@ internal fun setupImportCardModel(
     isFinishing: Boolean = false,
     isPreparingModel: Boolean = false,
     modelUpgradeRunning: Boolean = false,
+    openReviewCount: Int = state.retainedReviewCount,
     nowMillis: Long = System.currentTimeMillis()
 ): SetupImportCardModel {
     if (isPreparingModel) {
@@ -130,9 +131,7 @@ internal fun setupImportCardModel(
                     "No usable local model is available. Preparing it uses " +
                         "about 700 MB and starts only after you confirm."
                 )
-                if (state.retainedReviewCount > 0) {
-            retainedReviewCard(state)
-        } else if (state.hasVerifiedCoverage) {
+                if (state.hasVerifiedCoverage) {
                     append(" Your previously verified SMS coverage is preserved.")
                 }
             },
@@ -328,8 +327,8 @@ internal fun setupImportCardModel(
     )
 
     SetupImportStatus.READY -> {
-        if (state.retainedReviewCount > 0) {
-            retainedReviewCard(state)
+        if (openReviewCount > 0) {
+            retainedReviewCard(state, openReviewCount)
         } else if (state.hasVerifiedCoverage) {
             SetupImportCardModel(
                 eyebrow = "READY",
@@ -354,8 +353,8 @@ internal fun setupImportCardModel(
         }
     }
 
-    SetupImportStatus.READY_NO_HISTORY -> if (state.retainedReviewCount > 0) {
-        retainedReviewCard(state)
+    SetupImportStatus.READY_NO_HISTORY -> if (openReviewCount > 0) {
+        retainedReviewCard(state, openReviewCount)
     } else SetupImportCardModel(
         eyebrow = if (automaticProcessingEnabled) {
             "READY FOR THE NEXT ALERT"
@@ -509,6 +508,9 @@ private fun scanEvidence(state: SetupImportState): String? {
             if (state.recentSavedCount > 0) {
                 append(" · ${state.recentSavedCount} saved")
             }
+            if (state.recentRetainedReviewCount > 0) {
+                append(" · ${state.recentRetainedReviewCount} for review")
+            }
             if (state.recentRejectedCount > 0) {
                 append(" · ${state.recentRejectedCount} rejected")
             }
@@ -530,10 +532,15 @@ private fun scanEvidence(state: SetupImportState): String? {
     }
 }
 
-private fun retainedReviewCard(state: SetupImportState) = SetupImportCardModel(
+private fun retainedReviewCard(
+    state: SetupImportState,
+    openReviewCount: Int = state.retainedReviewCount
+) = SetupImportCardModel(
     eyebrow = "HISTORY CHECKED",
     title = "Alerts saved for your review",
-    body = "${state.retainedReviewCount} alerts need review. Open them to confirm, correct, retry, or reject; transactions already saved remain in Transactions.",
+    body = "$openReviewCount alert${if (openReviewCount == 1) "" else "s"} " +
+        "need${if (openReviewCount == 1) "s" else ""} review. " +
+        "Open them to confirm, correct, retry, or reject; transactions already saved remain in Transactions.",
     evidence = scanEvidence(state),
     primaryAction = SetupCardAction.OPEN_REVIEWS,
     primaryLabel = "Open saved alert reviews"

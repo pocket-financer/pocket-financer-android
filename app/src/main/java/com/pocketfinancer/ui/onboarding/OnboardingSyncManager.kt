@@ -55,8 +55,6 @@ class OnboardingSyncManager @Inject constructor(
         val syncTotalMessages: Int = 0,
         val syncTransactionalCount: Int = 0,
         val syncParsedCount: Int = 0,
-        val syncSpendsTotal: Double = 0.0,
-        val syncRecentTransactions: List<ExtractedTxPreview> = emptyList(),
         val activeHistoricalSms: HistoricalSmsProcessingActivity? = null
     )
 
@@ -603,8 +601,6 @@ class OnboardingSyncManager @Inject constructor(
                 syncTotalMessages = 0,
                 syncTransactionalCount = 0,
                 syncParsedCount = 0,
-                syncSpendsTotal = 0.0,
-                syncRecentTransactions = emptyList(),
                 activeHistoricalSms = null,
                 syncMessage =
                     "SMS processing stopped. Completed saves remain on this device."
@@ -639,8 +635,6 @@ class OnboardingSyncManager @Inject constructor(
                 syncTotalMessages = 0,
                 syncTransactionalCount = 0,
                 syncParsedCount = 0,
-                syncSpendsTotal = 0.0,
-                syncRecentTransactions = emptyList(),
                 activeHistoricalSms = null,
                 syncMessage = syncMessage
             )

@@ -567,6 +567,52 @@ class SetupImportCardPresentationTest {
         )
     }
 
+    @Test
+    fun `live openReviewCount overrides frozen retainedReviewCount and model prep preserves coverage`() {
+        val frozenStale = SetupImportState(
+            status = SetupImportStatus.READY,
+            coverageStartMillis = 100L,
+            coverageEndMillis = 200L,
+            coverageWindowDays = 90,
+            lastSuccessfulScanMillis = 200L,
+            retainedReviewCount = 4,
+            modelDownloadConfirmed = true,
+            modelPrepared = true
+        )
+        val clearedCard = setupImportCardModel(
+            state = frozenStale,
+            openReviewCount = 0,
+            nowMillis = 250L
+        )
+        assertEquals("Pocket Financer is up to date", clearedCard.title)
+        assertEquals(SetupCardAction.SCAN_OLDER, clearedCard.primaryAction)
+
+        val needsPrep = frozenStale.copy(
+            modelDownloadConfirmed = false,
+            modelPrepared = false
+        )
+        val prepCard = setupImportCardModel(state = needsPrep, openReviewCount = 4)
+        assertTrue(prepCard.body.contains("Your previously verified SMS coverage is preserved."))
+
+        val recentWithReview = SetupImportState(
+            status = SetupImportStatus.READY,
+            recentCoverageStartMillis = 100L,
+            recentCoverageEndMillis = 200L,
+            recentScanWindowDays = 7,
+            recentProviderMessageCount = 5,
+            recentEligibleCandidateCount = 2,
+            recentProcessedCount = 2,
+            recentSavedCount = 1,
+            recentRetainedReviewCount = 1,
+            lastSuccessfulRecentScanMillis = 200L,
+            modelPrepared = true
+        )
+        val reviewCard = setupImportCardModel(state = recentWithReview, openReviewCount = 1)
+        assertEquals("Alerts saved for your review", reviewCard.title)
+        assertTrue(reviewCard.body.startsWith("1 alert needs review."))
+        assertTrue(reviewCard.evidence!!.contains("1 for review"))
+    }
+
     private fun readyNoHistory(reason: SetupEmptyReason) = SetupImportState(
         status = SetupImportStatus.READY_NO_HISTORY,
         coverageStartMillis = 100,

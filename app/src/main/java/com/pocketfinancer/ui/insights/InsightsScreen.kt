@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.pocketfinancer.ui.common.CurrencyFormatter
 import com.pocketfinancer.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,9 +96,20 @@ fun InsightsScreen(
                     )
                 }
 
+                if (state.availableCurrencies.size > 1) {
+                    item {
+                        CurrencySelectorRow(
+                            currencies = state.availableCurrencies,
+                            selectedCurrency = state.selectedCurrency,
+                            onSelected = { viewModel.selectCurrency(it) }
+                        )
+                    }
+                }
+
                 // ── Cash Flow Card ──
                 item {
                     CashFlowCard(
+                        currencyCode = state.selectedCurrency,
                         totalDebit = state.totalDebit,
                         totalCredit = state.totalCredit,
                         netSavings = state.netSavings,
@@ -108,6 +120,7 @@ fun InsightsScreen(
                 // ── Chai & Snack Index (Micro-spends) ──
                 item {
                     MicroSpendsCard(
+                        currencyCode = state.selectedCurrency,
                         count = state.microSpendsCount,
                         sum = state.microSpendsSum,
                         totalDebit = state.totalDebit
@@ -117,6 +130,7 @@ fun InsightsScreen(
                 // ── Top Merchants Card ──
                 item {
                     TopMerchantsCard(
+                        currencyCode = state.selectedCurrency,
                         merchants = state.topMerchants
                     )
                 }
@@ -124,6 +138,7 @@ fun InsightsScreen(
                 // ── Account Split Card ──
                 item {
                     AccountSplitCard(
+                        currencyCode = state.selectedCurrency,
                         accounts = state.accountSplits
                     )
                 }
@@ -131,6 +146,7 @@ fun InsightsScreen(
                 // ── Spending Patterns (Weekdays & Time of day) ──
                 item {
                     SpendingPatternsCard(
+                        currencyCode = state.selectedCurrency,
                         dayOfWeek = state.dayOfWeekVelocity,
                         hourly = state.hourlyVelocity
                     )
@@ -184,7 +200,36 @@ private fun TimeframeSelector(
 }
 
 @Composable
+private fun CurrencySelectorRow(
+    currencies: List<String>,
+    selectedCurrency: String,
+    onSelected: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Currency",
+            style = MaterialTheme.typography.labelMedium,
+            color = M3_OnSurfaceVariant
+        )
+        currencies.forEach { code ->
+            FilterChip(
+                selected = code == selectedCurrency,
+                onClick = { onSelected(code) },
+                label = { Text(code) }
+            )
+        }
+    }
+}
+
+@Composable
 private fun CashFlowCard(
+    currencyCode: String,
     totalDebit: Double,
     totalCredit: Double,
     netSavings: Double,
@@ -200,7 +245,7 @@ private fun CashFlowCard(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "CASH FLOW SUMMARY",
+                text = "CASH FLOW SUMMARY ($currencyCode)",
                 style = MaterialTheme.typography.labelSmall,
                 color = M3_OnSurfaceVariant,
                 fontWeight = FontWeight.Bold
@@ -219,7 +264,7 @@ private fun CashFlowCard(
                         color = M3_OnSurfaceVariant
                     )
                     Text(
-                        text = formatRupees(totalCredit),
+                        text = formatCurrencyRounded(totalCredit, currencyCode),
                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
                         color = M3_Pos
                     )
@@ -232,7 +277,7 @@ private fun CashFlowCard(
                         color = M3_OnSurfaceVariant
                     )
                     Text(
-                        text = formatRupees(totalDebit),
+                        text = formatCurrencyRounded(totalDebit, currencyCode),
                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
                         color = M3_Error
                     )
@@ -257,7 +302,7 @@ private fun CashFlowCard(
                         color = M3_OnSurface
                     )
                     Text(
-                        text = formatRupees(netSavings),
+                        text = formatCurrencyRounded(netSavings, currencyCode),
                         style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
                         color = if (netSavings >= 0) M3_OnSurface else M3_Error
                     )
@@ -292,6 +337,7 @@ private fun CashFlowCard(
 
 @Composable
 private fun MicroSpendsCard(
+    currencyCode: String,
     count: Int,
     sum: Double,
     totalDebit: Double
@@ -340,7 +386,7 @@ private fun MicroSpendsCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Transactions under ₹100",
+                        text = "Transactions under ${formatCurrencyRounded(100.0, currencyCode)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = M3_OnSurfaceVariant
                     )
@@ -348,7 +394,7 @@ private fun MicroSpendsCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = formatRupees(sum),
+                        text = formatCurrencyRounded(sum, currencyCode),
                         style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
                         color = M3_Tertiary
                     )
@@ -398,6 +444,7 @@ private fun MicroSpendsCard(
 
 @Composable
 private fun TopMerchantsCard(
+    currencyCode: String,
     merchants: List<MerchantSpend>
 ) {
     Card(
@@ -444,7 +491,7 @@ private fun TopMerchantsCard(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = formatRupees(merchantSpend.totalAmount),
+                                    text = formatCurrencyRounded(merchantSpend.totalAmount, currencyCode),
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold
@@ -479,6 +526,7 @@ private fun TopMerchantsCard(
 
 @Composable
 private fun AccountSplitCard(
+    currencyCode: String,
     accounts: List<AccountSpend>
 ) {
     Card(
@@ -525,7 +573,7 @@ private fun AccountSplitCard(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = formatRupees(accountSpend.totalAmount),
+                                    text = formatCurrencyRounded(accountSpend.totalAmount, currencyCode),
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold
@@ -560,6 +608,7 @@ private fun AccountSplitCard(
 
 @Composable
 private fun SpendingPatternsCard(
+    currencyCode: String,
     dayOfWeek: Map<String, Double>,
     hourly: Map<String, Double>
 ) {
@@ -605,7 +654,7 @@ private fun SpendingPatternsCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = if (amount > 0) "₹${String.format("%.0f", amount)}" else "",
+                            text = if (amount > 0) formatCurrencyRounded(amount, currencyCode) else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = M3_OnSurfaceVariant,
                             maxLines = 1
@@ -677,7 +726,7 @@ private fun SpendingPatternsCard(
                             )
                         }
                         Text(
-                            text = formatRupees(amount),
+                            text = formatCurrencyRounded(amount, currencyCode),
                             style = MaterialTheme.typography.labelSmall,
                             color = M3_OnSurface,
                             fontWeight = FontWeight.Bold,
@@ -690,6 +739,5 @@ private fun SpendingPatternsCard(
     }
 }
 
-private fun formatRupees(amount: Double): String {
-    return "₹" + String.format("%,.0f", amount)
-}
+private fun formatCurrencyRounded(amount: Double, currencyCode: String): String =
+    CurrencyFormatter.formatAmount(amount, currencyCode, showDecimals = false)

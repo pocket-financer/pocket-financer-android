@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -652,6 +653,72 @@ class SmsIngestionRepositoryTest {
         assertEquals("", retained.rawMessage)
         assertEquals(SmsProcessingStore.RETENTION_TOMBSTONED_EXCLUDED, retained.retentionState)
     }
+
+    @Test
+    fun `broadcast tombstone absorbs subsequent provider arrival with provider timestamp and updates pending count flow`() =
+        runBlocking {
+            assertEquals(0, ingestionRepository.observePendingCandidateCount().first())
+
+            val otpBody = "Your OTP is 482910. Do not share."
+            val broadcastTime = TEST_DATE
+            val providerTime = TEST_DATE + 60_000L
+            val broadcast = candidate(
+                providerId = null,
+                body = otpBody,
+                date = broadcastTime,
+                sourceTimestamp = broadcastTime
+            )
+            val provider = candidate(
+                providerId = "provider-992",
+                body = otpBody,
+                date = providerTime,
+                sourceTimestamp = broadcastTime
+            )
+
+            val first = ingestionRepository.admit(broadcast)
+            assertEquals(1, ingestionRepository.observePendingCandidateCount().first())
+
+            val store = SmsProcessingStore(database, database.smsProcessingDao())
+            val claimed = assertIs<SmsProcessingAdmission.Claimed>(
+                store.admitForProcessing(database.smsProcessingDao().getSource(first.candidateKey)!!) { saved ->
+                    val op = com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        sourceId = saved.id,
+                        parentOperationId = null,
+                        stableEventId = java.util.UUID.randomUUID().toString(),
+                        trigger = "realtime",
+                        configurationJson = "{}",
+                        configurationHash = SmsProcessingStore.sha256("{}"),
+                        contractReleaseId = "pocketfinancer.sms-pipeline/1",
+                        state = "ready",
+                        transitionSequence = 0,
+                        ownerToken = null,
+                        ownerGeneration = 0,
+                        claimExpiresAt = null,
+                        createdAt = broadcastTime,
+                        updatedAt = broadcastTime,
+                        settledAt = null,
+                        settlementReceiptJson = null,
+                        deletionEpoch = 0
+                    )
+                    store.createOperation(op)
+                    op.id
+                }
+            )
+            store.settleDiscarded(
+                claimed.claim,
+                "prefilter_otp_verification",
+                broadcastTime + 10,
+                SmsProcessingStore.RETENTION_TOMBSTONED_EXCLUDED
+            )
+            ingestionRepository.discardTerminal(first.candidateKey)
+            assertEquals(0, ingestionRepository.observePendingCandidateCount().first())
+
+            // ContentProvider arrives later with slightly shifted provider timestamp.
+            val providerAdmitted = ingestionRepository.admit(provider)
+            assertEquals(first.candidateKey, providerAdmitted.candidateKey)
+            assertEquals(0, ingestionRepository.pendingCount())
+        }
 
     private fun candidate(
         providerId: String?,

@@ -133,15 +133,7 @@ class StructuralSmsAnalyzerTest {
             json.getJSONObject("metadata").getString("analyzer_behavior_version")
         )
         assertTrue(json.getJSONObject("metadata").getBoolean("input_valid"))
-
-        val selectorPayload = JSONObject(groundedSelectorPayload(body, first))
-        assertEquals(
-            "pocketfinancer.grounded-candidate-selector-input/1",
-            selectorPayload.getString("contract")
-        )
-        assertEquals(first.analysisId, selectorPayload.getString("analysis_id"))
-        assertEquals(body, selectorPayload.getString("message"))
-        assertTrue(selectorPayload.getJSONArray("candidates").length() >= 4)
+        assertTrue(json.getJSONArray("candidates").length() >= 4)
     }
 
     private fun snapshot(body: String) = SmsOperationSnapshot(

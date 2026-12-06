@@ -34,7 +34,13 @@ class AccountRepositoryTest {
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        repo = AccountRepository(db.accountDao(), db.transactionDao(), runConsolidationOnInit = false)
+        repo = AccountRepository(
+            db.accountDao(),
+            db.transactionDao(),
+            runConsolidationOnInit = false,
+            appDatabase = db,
+            revisionDao = db.transactionRevisionDao()
+        )
     }
 
     @After
@@ -596,5 +602,49 @@ class AccountRepositoryTest {
             assertEquals("MyCash", account.name)
             assertEquals("HDFC Bank", account.bank)
         }
+    }
+
+    @Test
+    fun `consolidateAccounts atomically repoints and deduplicates account aliases`() = runBlocking {
+        val canonical = com.pocketfinancer.data.db.entity.AccountEntity(
+            "canon-id", "HDFC Bank A/c XX9141", "HDFC Bank", "auto-extracted"
+        )
+        val duplicate = com.pocketfinancer.data.db.entity.AccountEntity(
+            "dup-id", "HDFC A/c XX9141", "HDFC Bank", "auto-extracted"
+        )
+        db.accountDao().insert(canonical)
+        db.accountDao().insert(duplicate)
+
+        val sharedHash = SmsProcessingStore.sha256("suffix:9141")
+        val uniqueVpaHash = SmsProcessingStore.sha256("vpa:user@okhdfcbank")
+        db.transactionRevisionDao().insertAccountAlias(
+            com.pocketfinancer.data.db.entity.AccountAliasEntity(
+                "alias-canon", "canon-id", sharedHash, "suffix",
+                GroundedAccountResolver.MATCHING_SCOPE, true, 100L
+            )
+        )
+        db.transactionRevisionDao().insertAccountAlias(
+            com.pocketfinancer.data.db.entity.AccountAliasEntity(
+                "alias-dup-shared", "dup-id", sharedHash, "suffix",
+                GroundedAccountResolver.MATCHING_SCOPE, true, 101L
+            )
+        )
+        db.transactionRevisionDao().insertAccountAlias(
+            com.pocketfinancer.data.db.entity.AccountAliasEntity(
+                "alias-dup-vpa", "dup-id", uniqueVpaHash, "vpa",
+                GroundedAccountResolver.MATCHING_SCOPE, true, 102L
+            )
+        )
+
+        repo.consolidateAccounts()
+
+        val sharedAfter = db.transactionRevisionDao().findConfirmedAliases(
+            sharedHash, GroundedAccountResolver.MATCHING_SCOPE
+        )
+        assertEquals(listOf("canon-id"), sharedAfter.map { it.accountId })
+        val vpaAfter = db.transactionRevisionDao().findConfirmedAliases(
+            uniqueVpaHash, GroundedAccountResolver.MATCHING_SCOPE
+        )
+        assertEquals(listOf("canon-id"), vpaAfter.map { it.accountId })
     }
 }

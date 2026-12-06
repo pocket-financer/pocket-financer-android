@@ -10,6 +10,7 @@ import com.pocketfinancer.data.db.entity.QueuedSmsCandidateEntity
 import com.pocketfinancer.data.model.QueuedSmsCandidate
 import com.pocketfinancer.data.model.SmsCandidateOrigin
 import com.pocketfinancer.data.model.SmsSourceIdentity
+import kotlinx.coroutines.flow.Flow
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.UUID
@@ -106,7 +107,9 @@ class SmsIngestionRepository @Inject constructor(
                     sourceId = existingCandidate.candidateKey,
                     messageId = source.messageId,
                     providerMessageId = source.providerMessageId,
-                    alternateFingerprint = source.alternateFingerprint
+                    fingerprint = source.fallbackFingerprint,
+                    alternateFingerprint = source.alternateFingerprint,
+                    sourceTimestamp = candidate.sourceTimestamp
                 )
                 return@withTransaction AdmissionResult.Admitted(
                     candidateKey = existingCandidate.candidateKey,
@@ -114,12 +117,15 @@ class SmsIngestionRepository @Inject constructor(
                 )
             }
 
-            val settledTombstone = processingDao.getSourceByIdentity(
-                source.connector,
-                source.messageId
+            val settledTombstone = processingDao.findSourceByIdentityOrFingerprint(
+                connector = source.connector,
+                messageId = source.messageId,
+                providerMessageId = source.providerMessageId,
+                fingerprint = source.fallbackFingerprint,
+                alternateFingerprint = source.alternateFingerprint
             )?.takeIf {
                 it.retentionState in SmsProcessingStore.TOMBSTONE_RETENTION_STATES &&
-                    it.sourceFingerprint == source.fallbackFingerprint
+                    sameTombstoneEvidence(it, source)
             }
             if (settledTombstone != null) {
                 return@withTransaction AdmissionResult.Admitted(
@@ -195,13 +201,28 @@ class SmsIngestionRepository @Inject constructor(
                 sourceId = conflictingCandidate.candidateKey,
                 messageId = source.messageId,
                 providerMessageId = source.providerMessageId,
-                alternateFingerprint = source.alternateFingerprint
+                fingerprint = source.fallbackFingerprint,
+                alternateFingerprint = source.alternateFingerprint,
+                sourceTimestamp = candidate.sourceTimestamp
             )
             AdmissionResult.Admitted(
                 candidateKey = conflictingCandidate.candidateKey,
                 newlyCreated = false
             )
         }
+
+    private fun sameTombstoneEvidence(
+        stored: AdmittedSmsSourceEntity,
+        incoming: SmsSourceIdentity
+    ): Boolean {
+        val fpMatch = stored.sourceFingerprint == incoming.fallbackFingerprint ||
+            stored.sourceFingerprint == incoming.alternateFingerprint ||
+            (stored.sourceAlternateFingerprint != null &&
+                (stored.sourceAlternateFingerprint == incoming.fallbackFingerprint ||
+                    stored.sourceAlternateFingerprint == incoming.alternateFingerprint))
+        return fpMatch && (stored.sourceProviderMessageId == null ||
+            stored.sourceProviderMessageId == incoming.providerMessageId)
+    }
 
     suspend fun get(candidateKey: String): QueuedSmsCandidate? =
         candidateDao.getByKey(candidateKey)?.toDomain()
@@ -276,6 +297,8 @@ class SmsIngestionRepository @Inject constructor(
         candidateDao.getPendingAutomaticCandidates().map { it.toDomain() }
 
     suspend fun pendingCount(): Int = candidateDao.count()
+
+    fun observePendingCandidateCount(): Flow<Int> = candidateDao.observeCount()
 
     private fun QueuedSmsCandidateEntity.toDomain(): QueuedSmsCandidate =
         QueuedSmsCandidate(

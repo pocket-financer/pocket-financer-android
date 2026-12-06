@@ -169,6 +169,13 @@ class SmsReviewGroundingTest {
         assertEquals("debit", SmsReviewGrounding.directionFrom("TXN at shop"))
         assertEquals("credit", SmsReviewGrounding.directionFrom("reversed to card"))
         assertEquals("credit", SmsReviewGrounding.directionFrom("cashback"))
+        // H-09: credit spans containing neutral payment/txn/transfer words still validate cleanly.
+        kotlin.test.assertTrue(SmsReviewGrounding.directionGrounded("credit", "UPI payment credited"))
+        kotlin.test.assertTrue(SmsReviewGrounding.directionGrounded("credit", "Transaction   received"))
+        kotlin.test.assertTrue(SmsReviewGrounding.directionGrounded("credit", "Txn refund to card"))
+        kotlin.test.assertEquals(listOf("credit", "debit"), SmsReviewGrounding.supportedDirections("IMPS transfer deposited"))
+        kotlin.test.assertEquals(listOf("credit"), SmsReviewGrounding.supportedDirections("Cashback received"))
+        assertEquals("credit", SmsReviewGrounding.inferredDirection("Cashback received"))
     }
 
     private fun correction(
