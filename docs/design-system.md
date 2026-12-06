@@ -1,12 +1,12 @@
-# Design System — Direction B ("Rams Counterbalance")
+# Design System — Rams Counterbalance
 
-Pocket Financer uses the **Direction B ("Rams Counterbalance")** visual language:
+Pocket Financer uses the **Rams Counterbalance** visual language:
 warm tactile surfaces, 1dp hairlines, zero drop shadows or gradients, tabular
 monospace figures (`tnum`), and full **Paper Light** + **Carbon Dark** support
 with an in-app `Auto / Light / Dark` appearance preference (default `Auto`,
 following system theme).
 
-See [direction-b-ux-spec.md](direction-b-ux-spec.md) for full screen-by-screen
+See [ux-spec.md](ux-spec.md) for full screen-by-screen
 interaction specs across Android and iOS.
 
 Centralized definitions live in:

@@ -6,7 +6,7 @@ offline, encrypted, grounded SMS financial processing pipeline.
 ## Module Graph
 
 ```text
-:app        Compose Direction B UI (Home/Transactions/Settings), ViewModels, Hilt root, Live Inspector, Review/Edit UI
+:app        Compose Rams Counterbalance UI (Home/Transactions/Settings), ViewModels, Hilt root, Live Inspector, Review/Edit UI
   ├── :pipeline   DefaultSmsProcessingCoordinator, SmsPrefilter, StructuralSmsAnalyzer,
   │               SmsExtractorValidator/Normalizer, SmsContractAssets, WorkManager scheduling
   ├── :inference  SlmRuntimeCoordinator, LlamaEngine (llama.cpp JNI), DefaultDirectCandidateSelector,

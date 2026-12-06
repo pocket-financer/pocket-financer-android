@@ -15,6 +15,12 @@ The published APK targets **64-bit Android 8.0+ (API 26+)** (`arm64-v8a` for
 physical devices and `x86_64` for emulators). 32-bit-only devices are not
 supported.
 
+## Screenshots
+
+| Onboarding (Paper Light) | Home (Paper Light) | Home (Carbon Dark) | Llama Engine Diagnostics |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/onboarding-light.jpg" alt="Onboarding Paper Light" width="210"/> | <img src="docs/screenshots/home-light.jpg" alt="Home Cash-Flow Heatmap Paper Light" width="210"/> | <img src="docs/screenshots/home-dark.jpg" alt="Home Cash-Flow Heatmap Carbon Dark" width="210"/> | <img src="docs/screenshots/diagnostics-dark.jpg" alt="Llama Engine & GBNF Diagnostics" width="210"/> |
+
 ## Ecosystem Repositories
 
 - **[pocket-financer-android](https://github.com/pocket-financer/pocket-financer-android)** —
@@ -35,7 +41,7 @@ supported.
   non-thinking local SLM pass (`NonThinkingOutputGuard`), followed by strict
   Unicode-scalar grounding, exact minor-unit currency normalization, account
   resolution, and a 5-minute duplicate check (`300_000` ms).
-- **Direction B ("Rams Counterbalance") 3-Tab UX**: Paper Light & Carbon Dark
+- **Rams Counterbalance 3-Tab UX**: Paper Light & Carbon Dark
   themes (`Auto / Light / Dark`), tabular monospace amounts (`tnum`), Home
   Cash-Flow Heatmap (`Out | In | Net` with P28/P58/P84 percentile bucketing and
   Monthly Statement sheet), Monotonic Newest-First Vertical Timeline Ledger with
@@ -64,7 +70,7 @@ supported.
 
 ```text
 pocket-financer-android/
-├── :app        Jetpack Compose Direction B UI, 3-tab shell (Home/Transactions/Settings), Review, Live Inspector
+├── :app        Jetpack Compose Rams Counterbalance UI, 3-tab shell (Home/Transactions/Settings), Review, Live Inspector
 ├── :pipeline   Consolidated SMS coordinator, SmsPrefilter, StructuralSmsAnalyzer, validator, WorkManager
 ├── :inference  Process-wide SlmRuntimeCoordinator, llama.cpp C++/JNI engine, model downloader
 ├── :data       SQLCipher Room v8 database, migrations (v1–v8), DAOs, repositories, Review store
@@ -140,8 +146,8 @@ are built and published exclusively through `.github/workflows/release.yml` (see
 - [AGENTS.md](AGENTS.md) — engineering rules, invariants, and branch/release discipline
 - [CONTRIBUTING.md](CONTRIBUTING.md) — branch workflow, Conventional Commits, and PR expectations
 - [docs/architecture.md](docs/architecture.md) — modules, SMS pipeline, runtime, and security architecture
-- [docs/design-system.md](docs/design-system.md) — Direction B ("Rams Counterbalance") color tokens, typography, and spacing grid
-- [docs/direction-b-ux-spec.md](docs/direction-b-ux-spec.md) — Canonical Direction B UX specification (Android & iOS parity)
+- [docs/design-system.md](docs/design-system.md) — Rams Counterbalance color tokens, typography, and spacing grid
+- [docs/ux-spec.md](docs/ux-spec.md) — Canonical Rams Counterbalance UX specification (Android & iOS parity)
 - [docs/testing-and-emulator.md](docs/testing-and-emulator.md) — unit/instrumented testing, `adb`, and synthetic SMS injection
 - [docs/releasing.md](docs/releasing.md) — CI/CD controls, Release Please, signing, verification, and recovery
 

@@ -4,8 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- ₹ symbol styled as a money icon -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M40,38h28v4H40zM40,48h28v4H40zM48,30l6,26l6,-26c3,-1 6,-2 6,-5c0,-3 -4,-4 -8,-4h-8c-4,0 -8,1 -8,4c0,3 3,4 6,5zM48,78l6,-26l6,26c3,1 6,2 6,5c0,3 -4,4 -8,4h-8c-4,0 -8,-1 -8,-4c0,-3 3,-4 6,-5z"/>
+    <!-- Rams Counterbalance mark scaled into the 66dp adaptive safe zone -->
+    <group
+        android:translateX="14"
+        android:translateY="14"
+        android:scaleX="0.15625"
+        android:scaleY="0.15625">
+        <path
+            android:fillColor="#121315"
+            android:pathData="M108,240 A132,132 0 0,1 240,108 L404,108 L404,240 L320.03,240 A66,66 0 0,0 191.97,240 Z"/>
+        <path
+            android:fillColor="#121315"
+            android:pathData="M404,272 A132,132 0 0,1 272,404 L108,404 L108,272 L191.97,272 A66,66 0 0,0 320.03,272 Z"/>
+        <path
+            android:fillColor="#DF4926"
+            android:pathData="M256,217 A39,39 0 1,1 256,295 A39,39 0 1,1 256,217 Z"/>
+    </group>
 </vector>

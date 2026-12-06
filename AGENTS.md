@@ -9,9 +9,9 @@ Supporting guides:
 - [docs/architecture.md](docs/architecture.md) — module boundaries, consolidated
   SMS pipeline (`pocketfinancer.sms-pipeline/1`), runtime/model identity, and
   encryption/privacy invariants.
-- [docs/design-system.md](docs/design-system.md) — Direction B ("Rams Counterbalance")
+- [docs/design-system.md](docs/design-system.md) — Rams Counterbalance
   Paper Light / Carbon Dark tokens, `AppTypography` aliases, and spacing grid.
-- [docs/direction-b-ux-spec.md](docs/direction-b-ux-spec.md) — Direction B UX
+- [docs/ux-spec.md](docs/ux-spec.md) — Rams Counterbalance UX
   specification covering the 3-tab shell, Cash-Flow Heatmap, Vertical Timeline,
   Unified 4-Field Grounded Editor, and Settings.
 - [docs/testing-and-emulator.md](docs/testing-and-emulator.md) — Gradle unit,
@@ -27,7 +27,7 @@ with complete authority over its code and design.
 ## Module Responsibilities
 
 ```text
-:app        Jetpack Compose Direction B UI (Paper Light & Carbon Dark), 3-tab shell, Review/Edit, Live Inspector
+:app        Jetpack Compose Rams Counterbalance UI (Paper Light & Carbon Dark), 3-tab shell, Review/Edit, Live Inspector
 :pipeline   SMS orchestration (pocketfinancer.sms-pipeline/1), prefilter, validation, routing
 :inference  Process-wide llama.cpp/JNI runtime, NonThinkingOutputGuard, model downloads
 :data       SQLCipher Room v8 database, migrations, repositories, review/feedback store

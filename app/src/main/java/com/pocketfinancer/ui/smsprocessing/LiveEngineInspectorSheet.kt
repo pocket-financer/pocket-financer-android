@@ -98,7 +98,7 @@ data class LiveEngineActiveSummary(
 
 /**
  * Maps real Android pipeline telemetry honestly onto the 4 canonical
- * Direction B inspector stages (`DONE` / `LIVE` / `WAIT`).
+ * Live Engine inspector stages (`DONE` / `LIVE` / `WAIT`).
  */
 fun mapLiveEngineStages(model: SmsTelemetryUiModel): List<LiveEngineStageRow> {
     val promptDesc = model.activeModelName

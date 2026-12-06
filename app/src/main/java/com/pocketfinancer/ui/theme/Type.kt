@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.sp
 internal const val TABULAR_NUMERALS_FEATURE = "tnum"
 
 /**
- * PocketFinancer Typography — Direction B ("Rams Counterbalance") M3 type scale.
+ * PocketFinancer Typography — Rams Counterbalance M3 type scale.
  *
  * - UI text uses clean system SansSerif.
  * - Numeric / technical tokens (`labelMedium`, `labelSmall`, and numeric aliases

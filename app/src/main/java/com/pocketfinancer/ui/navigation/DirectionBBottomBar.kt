@@ -37,7 +37,7 @@ import com.pocketfinancer.ui.theme.DirectionBRadii
 import com.pocketfinancer.ui.theme.PocketFinancerTheme
 
 /**
- * Direction B ("Rams Counterbalance") 3-tab bottom navigation bar.
+ * Rams Counterbalance 3-tab bottom navigation bar.
  *
  * Flat materiality (`surface` background, `1dp` top `rule` hairline, zero
  * elevation shadow), `inkPrimary` active icon + label + `4dp` Vermilion dot

@@ -44,7 +44,7 @@ data class RootHistoricalRunState(
 )
 
 /**
- * Root-scoped state holder for the Direction B 3-tab shell and single canonical
+ * Root-scoped state holder for the 3-tab shell and single canonical
  * [com.pocketfinancer.ui.smsprocessing.LiveEngineInspectorSheet].
  *
  * Preserves the privacy/performance boundary:

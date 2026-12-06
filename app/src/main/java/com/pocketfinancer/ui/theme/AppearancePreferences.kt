@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * User-selectable appearance override for Direction B ("Rams Counterbalance").
+ * User-selectable appearance override for Rams Counterbalance.
  *
  * Defaults to [AUTO] (Follow System), resolving Paper Light in day mode and
  * Carbon Dark in night mode.

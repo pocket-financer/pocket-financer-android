@@ -4,8 +4,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-// ── Direction B ("Rams Counterbalance") Color Tokens ──
-// Canonical source: docs/direction-b-ux-spec.md §2.1–2.2
+// ── Rams Counterbalance Color Tokens ──
+// Canonical source: docs/ux-spec.md §2.1–2.2
 
 @Immutable
 data class DirectionBColors(
