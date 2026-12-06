@@ -15,6 +15,12 @@ The published APK targets **64-bit Android 8.0+ (API 26+)** (`arm64-v8a` for
 physical devices and `x86_64` for emulators). 32-bit-only devices are not
 supported.
 
+## Screenshots
+
+| Onboarding (Paper Light) | Home (Paper Light) | Home (Carbon Dark) | Llama Engine Diagnostics |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/onboarding-light.jpg" alt="Onboarding Paper Light" width="210"/> | <img src="docs/screenshots/home-light.jpg" alt="Home Cash-Flow Heatmap Paper Light" width="210"/> | <img src="docs/screenshots/home-dark.jpg" alt="Home Cash-Flow Heatmap Carbon Dark" width="210"/> | <img src="docs/screenshots/diagnostics-dark.jpg" alt="Llama Engine & GBNF Diagnostics" width="210"/> |
+
 ## Ecosystem Repositories
 
 - **[pocket-financer-android](https://github.com/pocket-financer/pocket-financer-android)** —
