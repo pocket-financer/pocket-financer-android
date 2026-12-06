@@ -377,7 +377,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // ── Direction B Header Bar ──
+            // ── Rams Counterbalance Header Bar ──
             item(key = "home-header") {
                 HomeHeaderBar(
                     primaryCurrency = state.primaryCurrency,
@@ -1321,7 +1321,7 @@ private fun SetupImportCard(
 }
 
 /**
- * Retained in Direction B styling for manual queue launcher compatibility and
+ * Retained in Rams Counterbalance styling for manual queue launcher compatibility and
  * existing Compose UI tests.
  */
 @Composable

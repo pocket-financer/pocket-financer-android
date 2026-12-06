@@ -1353,7 +1353,7 @@ private fun AboutGroup(versionName: String) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Direction B Settings Primitives
+// Rams Counterbalance Settings Primitives
 // ═══════════════════════════════════════════════════════════════════════════════
 
 @Composable

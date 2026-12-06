@@ -1,4 +1,4 @@
-# Pocket Financer — Direction B ("Rams Counterbalance") UX & UI Design Specification
+# Pocket Financer — Rams Counterbalance UX & UI Design Specification
 
 > **Canonical Cross-Platform Blueprint** for `pocket-financer-android` (Jetpack Compose) and `pocket-financer-ios` (SwiftUI).  
 > **Interactive Behavioral Reference:** `docs/design/direction-b-ux-prototype.html` (open in browser or inspect directly — every screen, interaction, state transition, and visual proportion in the HTML prototype is the approved behavioral target).  
@@ -8,7 +8,7 @@
 
 ## 1. Design Philosophy & First Principles
 
-- **Direction B (*Rams Counterbalance*) — Swiss Precision Editorial:** Inspired by Dieter Rams / Braun industrial instruments (*"Less, but better"*).
+- **Rams Counterbalance — Swiss Precision Editorial:** Inspired by Dieter Rams / Braun industrial instruments (*"Less, but better"*).
 - **Materiality:** Flat warm gallery paper (Light) and machined carbon (Dark), crisp `1px` structural hairlines, disciplined `12–16dp/pt` corner radii, generous breathing room, zero decorative gradients, zero drop shadows, zero fake glassmorphism bloat.
 - **Color as Signal Only:** Neutral paper/carbon carries 90% of the interface. Color carries exact semantic meaning:
   - **Signal Vermilion** = Outflow intensity, Needs Review / attention, Amount grounded highlight, destructive actions.
@@ -205,17 +205,17 @@ Plain `Settings` title (no buzzword subtitles) grouped cleanly into 6 sections m
 
 Execute phase by phase, verifying builds and tests after every phase:
 
-- **Phase 1 — Direction B Theme & Tokens Foundation**
+- **Phase 1 — Rams Counterbalance Theme & Tokens Foundation**
   - Android: Update `ui/theme/{Color,Theme,Type,AppTypography}.kt`, add `Auto / Light / Dark` appearance preference store, add Rams Counterbalance vector logo composable.
-  - iOS: Add `Shared/Theme/` Direction B token system (`Color`, `Typography`, `Surface` modifiers) + `Auto / Light / Dark` `@AppStorage` preference + Rams Counterbalance SwiftUI `Shape`/vector mark.
+  - iOS: Add `Shared/Theme/` Rams Counterbalance token system (`Color`, `Typography`, `Surface` modifiers) + `Auto / Light / Dark` `@AppStorage` preference + Rams Counterbalance SwiftUI `Shape`/vector mark.
 - **Phase 2 — 3-Tab Shell & Root Deduplicated Live Engine Inspector**
   - Android: Remove `Screen.Insights` from bottom tabs (`PocketFinancerRoot.kt`, `Screen.kt`), lift unified `LiveEngineInspectorSheet` to `PocketFinancerRoot`, deduplicate `processingOperations` against live telemetry in `TransactionsViewModel`/`TransactionsScreen`, and replace Home's stacked banners with the single compact active strip.
-  - iOS: Style `MainTabView` to Direction B 3-tab bar with review badge, lift unified processing inspector sheet to `AppRootView`, and align Home's compact active strip + Transactions' single live row.
+  - iOS: Style `MainTabView` to the 3-tab bar with review badge, lift unified processing inspector sheet to `AppRootView`, and align Home's compact active strip + Transactions' single live row.
 - **Phase 3 — Home & Cash-Flow Heatmap + Monthly Statement Sheet**
   - Android & iOS: Build the shared-math Cash-Flow Heatmap (`Out | In | Net` defaulting to `Out`, P28/P58/P84 percentile bucketing, clean month-column breaks with vertical hairlines, tap-a-day coupling, tap-a-month Monthly Statement Sheet, and Jump-to-Day navigation into Transactions with disabled button state on empty days).
 - **Phase 4 — Vertical Timeline Ledger & Unified 4-Field Grounded Editor**
   - Android & iOS: Build the Monotonic Newest-First day-bounded Vertical Timeline with overlapping `HH:MM` nodes + unified Search/Direction/Account filter bar + Verified Ledger Receipt (separate Local Evidence card).
-  - Android & iOS: Reskin 4-field tap-word Grounded Review (`Merchant`, `Amount`, `Direction` + fallback switch, `Account`) to Direction B and wire **Edit Transaction** on both platforms to reuse the exact same Grounded Word-Selection Editor (plus collapsible manual fallback).
+  - Android & iOS: Reskin 4-field tap-word Grounded Review (`Merchant`, `Amount`, `Direction` + fallback switch, `Account`) to Rams Counterbalance and wire **Edit Transaction** on both platforms to reuse the exact same Grounded Word-Selection Editor (plus collapsible manual fallback).
 - **Phase 5 — Settings Redesign, Onboarding Alignment & End-to-End Verification**
-  - Android & iOS: Restyle `SettingsScreen.kt` and `SettingsView.swift` into the 6 clean Direction B groups (preserving every real control & safety boundary).
+  - Android & iOS: Restyle `SettingsScreen.kt` and `SettingsView.swift` into the 6 clean Rams Counterbalance groups (preserving every real control & safety boundary).
   - Run full Android unit + Compose UI tests (`./gradlew testDebugUnitTest` + visual verification on emulator) and iOS test suite (`./scripts/test.sh` where macOS/Xcode is available, plus strict Swift compilation/parity audit).

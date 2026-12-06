@@ -8,7 +8,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 
 /**
- * App-specific semantic typography aliases for Pocket Financer (Direction B).
+ * App-specific semantic typography aliases for Pocket Financer (Rams Counterbalance).
  *
  * All financial amounts, timestamps, dates, account suffixes, source evidence,
  * and decoded-token telemetry styles enforce Monospace with tabular numerals

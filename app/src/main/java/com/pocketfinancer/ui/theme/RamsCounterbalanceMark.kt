@@ -36,7 +36,7 @@ object RamsCounterbalanceGeometry {
 }
 
 /**
- * Direction B ("Rams Counterbalance") brand mark composable.
+ * Rams Counterbalance brand mark composable.
  *
  * Renders the canonical `512x512` interlocking counterbalance geometry and
  * vermilion fulcrum dot, adapting automatically to Paper Light and Carbon Dark
