@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -50,14 +51,18 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -228,6 +233,16 @@ fun TransactionsScreen(
                 )
             }
         } else {
+            val timelineTimeLabels = remember(state.timelineGroups) {
+                state.timelineGroups
+                    .asSequence()
+                    .flatMap { group -> group.entries.asSequence() }
+                    .map { tx -> TimelineLedgerMath.formatEntryTime(tx.date) }
+                    .distinct()
+                    .toList()
+            }
+            val timelineRailWidth = rememberTimelineRailWidth(timelineTimeLabels)
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -333,7 +348,8 @@ fun TransactionsScreen(
                                 group = group,
                                 accountsById = accountsById,
                                 primaryCurrency = state.primaryCurrency,
-                                onSelectTransaction = { tx -> viewModel.selectTransaction(tx) }
+                                onSelectTransaction = { tx -> viewModel.selectTransaction(tx) },
+                                railWidth = timelineRailWidth
                             )
                         }
                     }
@@ -919,22 +935,71 @@ fun DayHeaderRow(
     }
 }
 
+internal val TIMELINE_HORIZONTAL_PADDING = 16.dp
+internal val TIMELINE_RAIL_MIN_WIDTH = 56.dp
+internal val TIMELINE_PILL_HORIZONTAL_PADDING = 6.dp
+internal val TIMELINE_PILL_DOT_SIZE = 6.dp
+internal val TIMELINE_PILL_DOT_GAP = 4.dp
+
+internal fun timelineSpineCenterX(railWidth: Dp): Dp =
+    TIMELINE_HORIZONTAL_PADDING + railWidth / 2f
+
+@Composable
+internal fun rememberTimelineTimeStyle(): TextStyle = AppTypography.timestamp.copy(
+    fontSize = 10.sp,
+    lineHeight = 12.sp,
+    letterSpacing = 0.2.sp,
+    fontWeight = FontWeight.Medium
+)
+
+@Composable
+internal fun rememberTimelineRailWidth(
+    timeLabels: List<String>,
+    timeStyle: TextStyle = rememberTimelineTimeStyle()
+): Dp {
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val pillChromeWidth = TIMELINE_PILL_HORIZONTAL_PADDING * 2 +
+        TIMELINE_PILL_DOT_SIZE +
+        TIMELINE_PILL_DOT_GAP +
+        4.dp
+    return remember(timeLabels, timeStyle, density) {
+        val maxTextWidthPx = timeLabels.maxOfOrNull { label ->
+            textMeasurer.measure(
+                text = label,
+                style = timeStyle,
+                maxLines = 1,
+                softWrap = false
+            ).size.width
+        } ?: 0
+        val measuredPillWidth = with(density) { maxTextWidthPx.toDp() } + pillChromeWidth
+        maxOf(TIMELINE_RAIL_MIN_WIDTH, measuredPillWidth)
+    }
+}
+
 @Composable
 internal fun TimelineDaySpineSection(
     group: TimelineDayGroup,
     accountsById: Map<String, Account>,
     primaryCurrency: String,
-    onSelectTransaction: (Transaction) -> Unit
+    onSelectTransaction: (Transaction) -> Unit,
+    railWidth: Dp? = null
 ) {
     val colors = PocketFinancerTheme.colors
-    // Day-bounded vertical spine: 1dp ruleStrong at x = 42dp (16dp start pad + 26dp rail center)
-    // Starts cleanly beneath the Date Header and terminates at this day's last entry.
+    val timeStyle = rememberTimelineTimeStyle()
+    val entryTimeTexts = remember(group.entries) {
+        group.entries.map { TimelineLedgerMath.formatEntryTime(it.date) }
+    }
+    val resolvedRailWidth = railWidth ?: rememberTimelineRailWidth(entryTimeTexts, timeStyle)
+
+    // Day-bounded vertical spine: 1dp ruleStrong centered on the time-node rail
+    // (16dp start pad + railWidth / 2). Starts beneath the Date Header and terminates at the last entry.
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 14.dp)
             .drawBehind {
-                val railX = 42.dp.toPx()
+                val railX = timelineSpineCenterX(resolvedRailWidth).toPx()
                 val topInset = 18.dp.toPx()
                 val bottomInset = 18.dp.toPx()
                 if (size.height > topInset + bottomInset) {
@@ -946,19 +1011,27 @@ internal fun TimelineDaySpineSection(
                     )
                 }
             }
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)
+            .padding(
+                start = TIMELINE_HORIZONTAL_PADDING,
+                end = TIMELINE_HORIZONTAL_PADDING,
+                top = 8.dp,
+                bottom = 4.dp
+            )
             .testTag("timeline-day-spine-${group.isoDate}")
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            group.entries.forEach { tx ->
+            group.entries.forEachIndexed { index, tx ->
                 TimelineEntryRow(
                     transaction = tx,
                     accountDisplay = TimelineLedgerMath.accountDisplayLabel(tx, accountsById),
                     primaryCurrency = primaryCurrency,
-                    onClick = { onSelectTransaction(tx) }
+                    onClick = { onSelectTransaction(tx) },
+                    railWidth = resolvedRailWidth,
+                    timeText = entryTimeTexts[index],
+                    timeStyle = timeStyle
                 )
             }
         }
@@ -966,11 +1039,14 @@ internal fun TimelineDaySpineSection(
 }
 
 @Composable
-private fun TimelineEntryRow(
+internal fun TimelineEntryRow(
     transaction: Transaction,
     accountDisplay: String,
     primaryCurrency: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    railWidth: Dp = TIMELINE_RAIL_MIN_WIDTH,
+    timeText: String = TimelineLedgerMath.formatEntryTime(transaction.date),
+    timeStyle: TextStyle = rememberTimelineTimeStyle()
 ) {
     val colors = PocketFinancerTheme.colors
     val isCredit = transaction.type == TransactionType.CREDIT
@@ -981,7 +1057,6 @@ private fun TimelineEntryRow(
         currencyCode = currency,
         signed = true
     )
-    val timeText = TimelineLedgerMath.formatEntryTime(transaction.date)
 
     Row(
         modifier = Modifier
@@ -991,9 +1066,11 @@ private fun TimelineEntryRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Overlapping Time Node Pill centered over the 42dp rail (16dp pad + 26dp half of 52dp)
+        // Overlapping Time Node Pill centered over the vertical rail without wrapping or clipping
         Box(
-            modifier = Modifier.width(52.dp),
+            modifier = Modifier
+                .widthIn(min = railWidth)
+                .testTag("timeline-time-rail-${transaction.id}"),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -1004,24 +1081,23 @@ private fun TimelineEntryRow(
                         BorderStroke(DirectionBRadii.hairline, colors.rule),
                         RoundedCornerShape(6.dp)
                     )
-                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                    .padding(horizontal = TIMELINE_PILL_HORIZONTAL_PADDING, vertical = 3.dp)
+                    .testTag("timeline-time-pill-${transaction.id}"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(TIMELINE_PILL_DOT_GAP)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(TIMELINE_PILL_DOT_SIZE)
                         .background(dotColor, CircleShape)
                 )
                 Text(
                     text = timeText,
                     color = colors.inkPrimary,
-                    style = AppTypography.timestamp.copy(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
+                    style = timeStyle,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Clip
                 )
             }
         }
@@ -1066,6 +1142,8 @@ private fun TimelineEntryRow(
                                 text = "EDITED",
                                 color = colors.inkMuted,
                                 style = AppTypography.eyebrow.copy(fontSize = 9.sp),
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(colors.surfaceRecessed)

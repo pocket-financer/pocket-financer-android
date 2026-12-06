@@ -1,5 +1,6 @@
 package com.pocketfinancer.ui.transactions
 
+import androidx.compose.ui.unit.dp
 import com.pocketfinancer.data.model.Account
 import com.pocketfinancer.data.model.Transaction
 import com.pocketfinancer.data.model.TransactionType
@@ -244,6 +245,14 @@ class TimelineAndGroundedEditorTest {
         // Unknown word for direction returns null inference
         assertNull(GroundedEditorEngine.inferDirectionFromWord("merchant"))
         assertEquals(TransactionType.CREDIT, GroundedEditorEngine.inferDirectionFromWord("Refunded"))
+    }
+
+    @Test
+    fun `timeline spine center tracks rail width and formats 24h HHmm times consistently`() {
+        assertEquals("08:51", TimelineLedgerMath.formatEntryTime(epoch(2026, 12, 5, 8, 51), utc))
+        assertEquals("18:42", TimelineLedgerMath.formatEntryTime(epoch(2026, 12, 5, 18, 42), utc))
+        assertEquals(TIMELINE_HORIZONTAL_PADDING + TIMELINE_RAIL_MIN_WIDTH / 2f, timelineSpineCenterX(TIMELINE_RAIL_MIN_WIDTH))
+        assertEquals(16.dp + 40.dp, timelineSpineCenterX(80.dp))
     }
 
     private fun epoch(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
