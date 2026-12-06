@@ -10,6 +10,7 @@ import com.pocketfinancer.inference.SlmModelStorage
 import com.pocketfinancer.data.repository.SmsProcessingStore
 import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.sms.SmsWorkScheduler
+import com.pocketfinancer.ui.home.DailySyncPromptScheduler
 import com.pocketfinancer.ui.settings.LocalFinancialEraseRecovery
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
@@ -42,6 +43,9 @@ class PocketFinancerApp : Application() {
     @Inject
     lateinit var smsProcessingStore: SmsProcessingStore
 
+    @Inject
+    lateinit var dailySyncPromptScheduler: DailySyncPromptScheduler
+
     private val applicationScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -52,6 +56,7 @@ class PocketFinancerApp : Application() {
             reconcileSetupModelAvailability()
             restoreSelectedModelPin()
             reconcileEncryptedSmsOutbox()
+            dailySyncPromptScheduler.reconcileSchedule()
         } else {
             Log.e(
                 TAG,

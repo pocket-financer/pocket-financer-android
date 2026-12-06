@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +43,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -73,7 +78,12 @@ import com.pocketfinancer.hardware.DeviceCapabilities
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.inference.DownloadOwner
 import com.pocketfinancer.inference.SlmRuntimePhase
+import com.pocketfinancer.pipeline.DailySyncSchedule
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import com.pocketfinancer.ui.model.ModelDownloadProgressPanel
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import com.pocketfinancer.ui.theme.AppTypography
 import com.pocketfinancer.ui.theme.AppearanceMode
 import com.pocketfinancer.ui.theme.DirectionBRadii
@@ -121,7 +131,17 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         onPrimaryCurrencySelected = viewModel::selectPrimaryCurrency,
         onConfirmPrimaryCurrency = viewModel::confirmPrimaryCurrency,
         onAppearanceModeSelected = viewModel::setAppearanceMode,
-        onAutomaticProcessingChange = viewModel::setProcessIncomingSms,
+        onSmsProcessingModeSelected = { mode ->
+            viewModel.setSmsProcessingMode(mode)
+            if (
+                mode == SmsProcessingMode.DAILY_PROMPT &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !state.notificationRuntimePermissionGranted
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        },
+        onDailySyncScheduleSelected = viewModel::setDailySyncSchedule,
         onRequestSmsPermissions = {
             smsPermissionLauncher.launch(
                 arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS)
@@ -211,7 +231,8 @@ internal fun SettingsScreenContent(
     onPrimaryCurrencySelected: (String) -> Unit = {},
     onConfirmPrimaryCurrency: () -> Unit = {},
     onAppearanceModeSelected: (AppearanceMode) -> Unit = {},
-    onAutomaticProcessingChange: (Boolean) -> Unit = {},
+    onSmsProcessingModeSelected: (SmsProcessingMode) -> Unit = {},
+    onDailySyncScheduleSelected: (Int, Int) -> Unit = { _, _ -> },
     onRequestSmsPermissions: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},
     onOpenAppSettings: () -> Unit = {},
@@ -254,7 +275,8 @@ internal fun SettingsScreenContent(
         // 2. SMS & PERMISSIONS
         SmsAndPermissionsGroup(
             state = state,
-            onAutomaticProcessingChange = onAutomaticProcessingChange,
+            onSmsProcessingModeSelected = onSmsProcessingModeSelected,
+            onDailySyncScheduleSelected = onDailySyncScheduleSelected,
             onRequestSmsPermissions = onRequestSmsPermissions,
             onRequestNotificationPermission = onRequestNotificationPermission,
             onOpenAppSettings = onOpenAppSettings
@@ -548,38 +570,124 @@ internal fun AppearanceSegmentedControl(
 // Group 2: SMS & Permissions
 // ═══════════════════════════════════════════════════════════════════════════════
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SmsAndPermissionsGroup(
     state: SettingsUiState,
-    onAutomaticProcessingChange: (Boolean) -> Unit,
+    onSmsProcessingModeSelected: (SmsProcessingMode) -> Unit,
+    onDailySyncScheduleSelected: (Int, Int) -> Unit,
     onRequestSmsPermissions: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
     val colors = PocketFinancerTheme.colors
+    val context = LocalContext.current
+    var showTimePickerDialog by rememberSaveable { mutableStateOf(false) }
+    val is24Hour = remember(context) {
+        runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false)
+    }
+    val formattedScheduleTime = remember(state.dailySyncSchedule, is24Hour) {
+        formatDailySyncScheduleTime(state.dailySyncSchedule, is24Hour)
+    }
+    val dailyModeSelected = state.smsProcessingMode == SmsProcessingMode.DAILY_PROMPT
+    val needsNotificationAttention =
+        !state.notificationPermissionGranted ||
+            (dailyModeSelected && !state.dailyPromptNotificationsHealthy)
+
     DirectionBSettingsSection(title = "SMS & PERMISSIONS") {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            SettingSwitchRow(
-                title = "Automatic SMS processing",
-                description = if (state.processIncomingSms) {
-                    "Complete valid alerts become transactions; exceptions go to Review."
-                } else {
-                    "New SMS alerts wait for a manual scan."
-                },
-                checked = state.processIncomingSms,
-                enabled = !state.automaticProcessingChangeRunning,
-                onCheckedChange = onAutomaticProcessingChange
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "SMS processing",
+                    color = colors.inkPrimary,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                SmsProcessingModeSegmentedControl(
+                    selectedMode = state.smsProcessingMode,
+                    enabled = !state.automaticProcessingChangeRunning,
+                    onSelectMode = onSmsProcessingModeSelected
+                )
+            }
+
             Text(
-                text = "Turning this off stops new background analysis; admitted evidence and manual scans remain available.",
+                text = when (state.smsProcessingMode) {
+                    SmsProcessingMode.MANUAL ->
+                        "Incoming SMS alerts wait quietly until you tap Sync on Home."
+                    SmsProcessingMode.DAILY_PROMPT ->
+                        "Incoming alerts wait for one daily notification when eligible messages are ready. Tap Sync Now to process locally in the background."
+                    SmsProcessingMode.INSTANT ->
+                        "Incoming alerts are analyzed automatically as they arrive. Complete valid alerts become transactions; exceptions go to Review."
+                },
                 color = colors.inkMuted,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp)
             )
+
+            if (dailyModeSelected) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Daily prompt time",
+                            color = colors.inkPrimary,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        )
+                        Text(
+                            text = "Quiet when no eligible messages are waiting.",
+                            color = colors.inkMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .alpha(if (state.automaticProcessingChangeRunning) 0.5f else 1f)
+                            .clip(RoundedCornerShape(DirectionBRadii.chip))
+                            .background(colors.surfaceRecessed)
+                            .border(
+                                BorderStroke(DirectionBRadii.hairline, colors.rule),
+                                RoundedCornerShape(DirectionBRadii.chip)
+                            )
+                            .clickable(
+                                enabled = !state.automaticProcessingChangeRunning,
+                                role = Role.Button
+                            ) {
+                                showTimePickerDialog = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("settings-daily-time-chip")
+                    ) {
+                        Text(
+                            text = formattedScheduleTime,
+                            color = colors.inkPrimary,
+                            style = AppTypography.monoBodyBold.copy(fontSize = 12.sp)
+                        )
+                    }
+                }
+            }
+
             if (state.automaticProcessingChangeRunning) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -613,6 +721,12 @@ private fun SmsAndPermissionsGroup(
                 "Background progress notifications",
                 state.notificationPermissionGranted
             )
+            if (dailyModeSelected) {
+                PermissionStatusRow(
+                    "Daily sync notifications",
+                    state.dailyPromptNotificationsHealthy
+                )
+            }
 
             if (!state.smsPermissionGranted) {
                 Text(
@@ -628,18 +742,24 @@ private fun SmsAndPermissionsGroup(
                 )
             }
 
-            if (!state.notificationPermissionGranted) {
+            if (needsNotificationAttention) {
                 Text(
                     text = when {
                         state.notificationPermissionRequired &&
                             !state.notificationRuntimePermissionGranted ->
-                            "Allow notifications so Android can show honest progress when a model download or scan continues in the background."
+                            if (dailyModeSelected) {
+                                "Allow notifications so Pocket Financer can post your scheduled daily sync prompt and background progress."
+                            } else {
+                                "Allow notifications so Android can show honest progress when a model download or scan continues in the background."
+                            }
                         !state.appNotificationsEnabled ->
-                            "Notifications are turned off for Pocket Financer in Android settings. Re-enable them to see background progress."
+                            "Notifications are turned off for Pocket Financer in Android settings. Re-enable them to see background progress and daily prompts."
+                        dailyModeSelected && !state.dailyPromptChannelEnabled ->
+                            "The Daily Transaction Sync notification channel is turned off. Re-enable it in Android settings to receive daily prompts."
                         !state.progressNotificationChannelEnabled ->
                             "The SMS Transaction Sync notification channel is turned off. Re-enable it in Android settings to see background progress."
                         else ->
-                            "Background progress notifications need attention in Android settings."
+                            "Notifications need attention in Android settings."
                     },
                     color = colors.inkMuted,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
@@ -647,7 +767,7 @@ private fun SmsAndPermissionsGroup(
                 )
             }
 
-            if (!state.smsPermissionGranted || !state.notificationPermissionGranted) {
+            if (!state.smsPermissionGranted || needsNotificationAttention) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -687,6 +807,134 @@ private fun SmsAndPermissionsGroup(
             }
         }
     }
+
+    if (showTimePickerDialog) {
+        val timePickerState = rememberTimePickerState(
+            initialHour = state.dailySyncSchedule.hour,
+            initialMinute = state.dailySyncSchedule.minute,
+            is24Hour = is24Hour
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePickerDialog = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.inkPrimary,
+            textContentColor = colors.inkPrimary,
+            modifier = Modifier.testTag("settings-daily-time-dialog"),
+            title = {
+                Text(
+                    text = "Daily prompt time",
+                    style = AppTypography.titleSmallBold
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(
+                        state = timePickerState,
+                        colors = TimePickerDefaults.colors(
+                            clockDialColor = colors.surfaceRecessed,
+                            selectorColor = colors.vermilion,
+                            containerColor = colors.surface,
+                            periodSelectorBorderColor = colors.rule,
+                            clockDialSelectedContentColor = Color(0xFFFAF8F4),
+                            clockDialUnselectedContentColor = colors.inkPrimary,
+                            periodSelectorSelectedContainerColor = colors.vermilion.copy(alpha = 0.14f),
+                            periodSelectorUnselectedContainerColor = colors.surfaceRecessed,
+                            periodSelectorSelectedContentColor = colors.vermilion,
+                            periodSelectorUnselectedContentColor = colors.inkMuted,
+                            timeSelectorSelectedContainerColor = colors.vermilion.copy(alpha = 0.14f),
+                            timeSelectorUnselectedContainerColor = colors.surfaceRecessed,
+                            timeSelectorSelectedContentColor = colors.vermilion,
+                            timeSelectorUnselectedContentColor = colors.inkPrimary
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showTimePickerDialog = false
+                        onDailySyncScheduleSelected(
+                            timePickerState.hour,
+                            timePickerState.minute
+                        )
+                    },
+                    modifier = Modifier.testTag("settings-daily-time-confirm")
+                ) {
+                    Text(
+                        text = "Save",
+                        color = colors.vermilion,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePickerDialog = false }) {
+                    Text(
+                        text = "Cancel",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun SmsProcessingModeSegmentedControl(
+    selectedMode: SmsProcessingMode,
+    enabled: Boolean,
+    onSelectMode: (SmsProcessingMode) -> Unit
+) {
+    val colors = PocketFinancerTheme.colors
+    Row(
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.5f)
+            .clip(RoundedCornerShape(DirectionBRadii.chip))
+            .background(colors.surfaceRecessed)
+            .border(
+                BorderStroke(DirectionBRadii.hairline, colors.rule),
+                RoundedCornerShape(DirectionBRadii.chip)
+            )
+            .padding(2.dp)
+            .testTag("settings-sms-mode-control"),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SmsProcessingMode.entries.forEach { mode ->
+            val isSelected = mode == selectedMode
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isSelected) colors.surface else Color.Transparent)
+                    .clickable(enabled = enabled, role = Role.Tab) { onSelectMode(mode) }
+                    .semantics { selected = isSelected }
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                    .testTag("settings-sms-mode-${mode.storageValue}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = mode.label,
+                    color = if (isSelected) colors.inkPrimary else colors.inkMuted,
+                    style = if (isSelected) AppTypography.eyebrowBold else AppTypography.eyebrow,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+internal fun formatDailySyncScheduleTime(
+    schedule: DailySyncSchedule,
+    is24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    val localTime = LocalTime.of(schedule.hour, schedule.minute)
+    val pattern = if (is24Hour) "HH:mm" else "h:mm a"
+    return localTime.format(DateTimeFormatter.ofPattern(pattern, locale))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

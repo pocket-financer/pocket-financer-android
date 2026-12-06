@@ -24,11 +24,14 @@ import com.pocketfinancer.inference.SlmRuntimeOwner
 import com.pocketfinancer.inference.SlmRuntimePhase
 import com.pocketfinancer.inference.SlmRuntimeState
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
+import com.pocketfinancer.pipeline.DailySyncSchedule
 import com.pocketfinancer.pipeline.SlmProcessingPreferences
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import com.pocketfinancer.pipeline.SmsWorkController
 import com.pocketfinancer.sms.SmsWorkScheduler
 import com.pocketfinancer.setup.SetupImportState
 import com.pocketfinancer.setup.SetupImportStore
+import com.pocketfinancer.ui.home.DailySyncPromptScheduler
 import com.pocketfinancer.ui.home.HomeSyncManager
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.ManualOperationReservation
@@ -380,6 +383,87 @@ class SettingsViewModelTest {
                 viewModel.state.value.progressNotificationChannelEnabled
             )
             assertFalse(viewModel.state.value.notificationPermissionGranted)
+
+            fixture.permissionHealth.value =
+                fixture.permissionHealth.value.copy(
+                    progressNotificationChannelEnabled = true,
+                    dailyPromptChannelEnabled = false
+                )
+            viewModel.refreshPermissionHealth()
+
+            assertTrue(viewModel.state.value.notificationPermissionGranted)
+            assertFalse(viewModel.state.value.dailyPromptChannelEnabled)
+            assertFalse(viewModel.state.value.dailyPromptNotificationsHealthy)
+        }
+
+    @Test
+    fun `three mode SMS processing updates mode schedule and reconciles daily prompt`() =
+        runTest(dispatcher) {
+            val fixture = fixture()
+            val viewModel = fixture.createViewModel()
+            runCurrent()
+
+            assertEquals(SmsProcessingMode.MANUAL, viewModel.state.value.smsProcessingMode)
+            assertEquals(DailySyncSchedule(21, 0), viewModel.state.value.dailySyncSchedule)
+
+            viewModel.setSmsProcessingMode(SmsProcessingMode.DAILY_PROMPT)
+            runCurrent()
+
+            assertEquals(SmsProcessingMode.DAILY_PROMPT, viewModel.state.value.smsProcessingMode)
+            assertFalse(viewModel.state.value.processIncomingSms)
+            verify(exactly = 1) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+
+            viewModel.setDailySyncSchedule(hour = 8, minute = 30)
+            runCurrent()
+
+            assertEquals(DailySyncSchedule(8, 30), viewModel.state.value.dailySyncSchedule)
+            verify(exactly = 2) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+
+            viewModel.setSmsProcessingMode(SmsProcessingMode.INSTANT)
+            runCurrent()
+
+            assertEquals(SmsProcessingMode.INSTANT, viewModel.state.value.smsProcessingMode)
+            assertTrue(viewModel.state.value.processIncomingSms)
+            verify(exactly = 3) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+            coVerify(atLeast = 1) { fixture.smsWorkController.discardPendingAutomaticWork() }
+
+            viewModel.setSmsProcessingMode(SmsProcessingMode.MANUAL)
+            runCurrent()
+
+            assertEquals(SmsProcessingMode.MANUAL, viewModel.state.value.smsProcessingMode)
+            assertFalse(viewModel.state.value.processIncomingSms)
+            verify(exactly = 4) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+        }
+
+    @Test
+    fun `resetOnboarding cancels scheduled daily sync prompts`() =
+        runTest(dispatcher) {
+            val fixture = fixture()
+            val maintenanceLease = mockk<com.pocketfinancer.inference.SlmMaintenanceLease>(relaxed = true)
+            coEvery {
+                fixture.runtime.tryAcquireMaintenance(any(), any())
+            } returns maintenanceLease
+            every { fixture.context.stopService(any()) } returns true
+            mockkObject(SyncService.Companion)
+            mockkStatic(androidx.core.app.NotificationManagerCompat::class)
+            try {
+                every { SyncService.stop(any()) } returns Unit
+                val nm = mockk<androidx.core.app.NotificationManagerCompat>(relaxed = true)
+                every { androidx.core.app.NotificationManagerCompat.from(any()) } returns nm
+
+                val viewModel = fixture.createViewModel()
+                runCurrent()
+
+                var succeeded = false
+                viewModel.resetOnboarding { succeeded = true }
+                runCurrent()
+
+                assertTrue(succeeded)
+                verify(atLeast = 1) { fixture.dailySyncPromptScheduler.cancel() }
+            } finally {
+                unmockkStatic(androidx.core.app.NotificationManagerCompat::class)
+                unmockkObject(SyncService.Companion)
+            }
         }
 
     @Test
@@ -767,6 +851,15 @@ class SettingsViewModelTest {
         val gbnf = MutableStateFlow(gbnfInitiallyEnabled)
         val strictSpanCoordinates = MutableStateFlow(strictSpanCoordinatesInitiallyEnabled)
         val automaticProcessing = MutableStateFlow(automaticProcessingInitiallyEnabled)
+        val smsProcessingMode = MutableStateFlow(
+            if (automaticProcessingInitiallyEnabled) {
+                SmsProcessingMode.INSTANT
+            } else {
+                SmsProcessingMode.MANUAL
+            }
+        )
+        val dailySyncSchedule = MutableStateFlow(AutomaticProcessingPreferences.DEFAULT_DAILY_SCHEDULE)
+        val dailySyncPromptScheduler = mockk<DailySyncPromptScheduler>(relaxed = true)
         val transactionRepository = mockk<TransactionRepository>(relaxed = true)
         val smsWorkController = mockk<SmsWorkController>(relaxed = true)
         val setupImportStore = mockk<SetupImportStore>(relaxed = true)
@@ -824,10 +917,13 @@ class SettingsViewModelTest {
             sharedPreferences.getBoolean("onboarding_completed", false)
         } returns onboardingCompleted
         every { automaticProcessingPreferences.enabled } returns automaticProcessing
+        every { automaticProcessingPreferences.mode } returns smsProcessingMode
+        every { automaticProcessingPreferences.dailySchedule } returns dailySyncSchedule
         every { setupImportStore.state } returns setupImportState
         coEvery {
             automaticProcessingPreferences.disableAndCleanupPending(any())
         } coAnswers {
+            smsProcessingMode.value = SmsProcessingMode.MANUAL
             automaticProcessing.value = false
             firstArg<suspend () -> Int>().invoke()
         }
@@ -835,8 +931,35 @@ class SettingsViewModelTest {
             automaticProcessingPreferences.enableAfterCleanupPending(any())
         } coAnswers {
             val removed = firstArg<suspend () -> Int>().invoke()
+            smsProcessingMode.value = SmsProcessingMode.INSTANT
             automaticProcessing.value = true
             removed
+        }
+        coEvery {
+            automaticProcessingPreferences.setMode(any(), any())
+        } coAnswers {
+            val target = firstArg<SmsProcessingMode>()
+            val cleanup = secondArg<suspend () -> Int>()
+            when (target) {
+                SmsProcessingMode.INSTANT -> {
+                    val removed = cleanup()
+                    smsProcessingMode.value = target
+                    automaticProcessing.value = true
+                    removed
+                }
+                SmsProcessingMode.MANUAL,
+                SmsProcessingMode.DAILY_PROMPT -> {
+                    val leavingInstant = smsProcessingMode.value == SmsProcessingMode.INSTANT
+                    smsProcessingMode.value = target
+                    automaticProcessing.value = false
+                    if (leavingInstant) cleanup() else 0
+                }
+            }
+        }
+        coEvery {
+            automaticProcessingPreferences.setDailySchedule(any())
+        } coAnswers {
+            dailySyncSchedule.value = firstArg()
         }
         every { preferences.gbnfGrammarEnabled } returns gbnf
         every { preferences.setGbnfGrammarEnabled(any()) } answers {
@@ -873,6 +996,7 @@ class SettingsViewModelTest {
             strictSpanCoordinates = strictSpanCoordinates,
             automaticProcessingPreferences = automaticProcessingPreferences,
             automaticProcessing = automaticProcessing,
+            dailySyncPromptScheduler = dailySyncPromptScheduler,
             transactionRepository = transactionRepository,
             smsWorkController = smsWorkController,
             permissionHealthReader = permissionHealthReader,
@@ -903,6 +1027,7 @@ class SettingsViewModelTest {
         val strictSpanCoordinates: MutableStateFlow<Boolean>,
         val automaticProcessingPreferences: AutomaticProcessingPreferences,
         val automaticProcessing: MutableStateFlow<Boolean>,
+        val dailySyncPromptScheduler: DailySyncPromptScheduler,
         val transactionRepository: TransactionRepository,
         val smsWorkController: SmsWorkController,
         val permissionHealthReader: SettingsPermissionHealthReader,
@@ -959,6 +1084,7 @@ class SettingsViewModelTest {
                 permissionHealthReader = permissionHealthReader,
                 processingConfigurationRepository = processingConfiguration,
                 smsWorkScheduler = smsWorkScheduler,
+                dailySyncPromptScheduler = dailySyncPromptScheduler,
                 appearancePreferences = appearancePreferences,
                 ioDispatcher = ioDispatcher
             )

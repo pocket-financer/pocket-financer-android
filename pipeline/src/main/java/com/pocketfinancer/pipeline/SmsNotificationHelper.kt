@@ -16,10 +16,12 @@ import androidx.core.content.ContextCompat
 object SmsNotificationHelper {
 
     const val CHANNEL_ID = "sms_parsing_channel"
+    const val DAILY_PROMPT_CHANNEL_ID = "sms_daily_prompt_channel"
+    const val DAILY_PROMPT_NOTIFICATION_ID = 20003
     private const val SUMMARY_NOTIFICATION_ID = 99999
 
     /**
-     * Create the notification channel required for posting notifications on API 26+.
+     * Create the notification channels required for posting notifications on API 26+.
      */
     fun createNotificationChannel(context: Context) {
         val name = "SMS Transaction Sync"
@@ -27,6 +29,23 @@ object SmsNotificationHelper {
             "Displays stages of local transaction SMS parsing and sync alerts."
         val importance = NotificationManager.IMPORTANCE_LOW
         val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
+            description = descriptionText
+        }
+        val notificationManager: NotificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        notificationManager.createNotificationChannel(channel)
+        createDailyPromptChannel(context)
+    }
+
+    /**
+     * Create the notification channel for scheduled daily transaction sync prompts.
+     */
+    fun createDailyPromptChannel(context: Context) {
+        val name = "Daily Transaction Sync"
+        val descriptionText =
+            "Daily reminder when recent SMS alerts are ready to review locally."
+        val importance = NotificationManager.IMPORTANCE_DEFAULT
+        val channel = NotificationChannel(DAILY_PROMPT_CHANNEL_ID, name, importance).apply {
             description = descriptionText
         }
         val notificationManager: NotificationManager =
@@ -235,6 +254,51 @@ object SmsNotificationHelper {
             )
         } catch (_: Exception) {
             // Notification cleanup must not change durable work settlement.
+        }
+    }
+
+    /**
+     * Post a privacy-safe, count-only daily sync prompt notification with a
+     * "Sync Now" action button. Stays silent and clears any stale prompt when
+     * [eligibleCount] is zero or negative.
+     */
+    fun showDailySyncPromptNotification(
+        context: Context,
+        eligibleCount: Int,
+        syncNowPendingIntent: PendingIntent
+    ) {
+        if (eligibleCount <= 0) {
+            cancelDailySyncPromptNotification(context)
+            return
+        }
+        createDailyPromptChannel(context)
+        val bodyText =
+            "$eligibleCount recent message${if (eligibleCount == 1) "" else "s"} ready to review locally."
+        val builder = NotificationCompat.Builder(context, DAILY_PROMPT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Daily transaction sync")
+            .setContentText(bodyText)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setContentIntent(getAppPendingIntent(context))
+            .addAction(
+                android.R.drawable.stat_notify_sync,
+                "Sync Now",
+                syncNowPendingIntent
+            )
+
+        notifyIfPermitted(context, DAILY_PROMPT_NOTIFICATION_ID, builder.build())
+    }
+
+    /**
+     * Cancel any active daily sync prompt notification.
+     */
+    fun cancelDailySyncPromptNotification(context: Context) {
+        try {
+            NotificationManagerCompat.from(context).cancel(DAILY_PROMPT_NOTIFICATION_ID)
+        } catch (_: Exception) {
+            // Notification cleanup must not throw into callers.
         }
     }
 

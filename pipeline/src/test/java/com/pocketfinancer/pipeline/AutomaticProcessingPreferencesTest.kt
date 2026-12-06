@@ -27,12 +27,94 @@ import kotlinx.coroutines.test.runTest
 class AutomaticProcessingPreferencesTest {
 
     @Test
-    fun `fresh and legacy-unset preferences default off`() =
+    fun `fresh and legacy-unset preferences default off and manual`() =
         runTest {
             val fixture = Fixture()
 
             assertFalse(fixture.preferences.enabled.value)
+            assertEquals(SmsProcessingMode.MANUAL, fixture.preferences.mode.value)
+            assertEquals(DailySyncSchedule(21, 0), fixture.preferences.dailySchedule.value)
+            val recreated = fixture.recreate()
+            assertFalse(recreated.enabled.value)
+            assertEquals(SmsProcessingMode.MANUAL, recreated.mode.value)
+            assertEquals(DailySyncSchedule(21, 0), recreated.dailySchedule.value)
+        }
+
+    @Test
+    fun `legacy enabled preference migrates seamlessly to instant or manual`() =
+        runTest {
+            val enabledFixture = Fixture(storedValue = true)
+            assertEquals(SmsProcessingMode.INSTANT, enabledFixture.preferences.mode.value)
+            assertTrue(enabledFixture.preferences.enabled.value)
+
+            val disabledFixture = Fixture(storedValue = false)
+            assertEquals(SmsProcessingMode.MANUAL, disabledFixture.preferences.mode.value)
+            assertFalse(disabledFixture.preferences.enabled.value)
+        }
+
+    @Test
+    fun `three mode transitions persist across recreation and keep legacy flag synchronized`() =
+        runTest {
+            val fixture = Fixture()
+            val preferences = fixture.preferences
+            var cleanupCalls = 0
+
+            preferences.setMode(SmsProcessingMode.DAILY_PROMPT) {
+                cleanupCalls += 1
+                0
+            }
+            assertEquals(SmsProcessingMode.DAILY_PROMPT, preferences.mode.value)
+            assertFalse(preferences.enabled.value)
+            assertEquals(0, cleanupCalls)
+            assertEquals(SmsProcessingMode.DAILY_PROMPT, fixture.recreate().mode.value)
             assertFalse(fixture.recreate().enabled.value)
+
+            preferences.setMode(SmsProcessingMode.INSTANT) {
+                cleanupCalls += 1
+                2
+            }
+            assertEquals(SmsProcessingMode.INSTANT, preferences.mode.value)
+            assertTrue(preferences.enabled.value)
+            assertEquals(1, cleanupCalls)
+            assertEquals(SmsProcessingMode.INSTANT, fixture.recreate().mode.value)
+            assertTrue(fixture.recreate().enabled.value)
+
+            preferences.setMode(SmsProcessingMode.DAILY_PROMPT) {
+                cleanupCalls += 1
+                3
+            }
+            assertEquals(SmsProcessingMode.DAILY_PROMPT, preferences.mode.value)
+            assertFalse(preferences.enabled.value)
+            assertEquals(2, cleanupCalls)
+            assertEquals(SmsProcessingMode.DAILY_PROMPT, fixture.recreate().mode.value)
+
+            preferences.setMode(SmsProcessingMode.MANUAL) {
+                cleanupCalls += 1
+                0
+            }
+            assertEquals(SmsProcessingMode.MANUAL, preferences.mode.value)
+            assertFalse(preferences.enabled.value)
+            assertEquals(2, cleanupCalls)
+            assertEquals(SmsProcessingMode.MANUAL, fixture.recreate().mode.value)
+        }
+
+    @Test
+    fun `daily sync schedule validates bounds and survives recreation`() =
+        runTest {
+            val fixture = Fixture()
+            val preferences = fixture.preferences
+
+            preferences.setDailySchedule(DailySyncSchedule(hour = 8, minute = 45))
+            assertEquals(DailySyncSchedule(hour = 8, minute = 45), preferences.dailySchedule.value)
+            assertEquals(
+                DailySyncSchedule(hour = 8, minute = 45),
+                fixture.recreate().dailySchedule.value
+            )
+
+            assertTrue(runCatching { DailySyncSchedule(hour = 24, minute = 0) }.isFailure)
+            assertTrue(runCatching { DailySyncSchedule(hour = -1, minute = 0) }.isFailure)
+            assertTrue(runCatching { DailySyncSchedule(hour = 12, minute = 60) }.isFailure)
+            assertTrue(runCatching { DailySyncSchedule(hour = 12, minute = -1) }.isFailure)
         }
 
     @Test
@@ -323,7 +405,10 @@ class AutomaticProcessingPreferencesTest {
     )
 
     private class Fixture(
-        private var storedValue: Boolean? = null
+        private var storedValue: Boolean? = null,
+        private var storedMode: String? = null,
+        private var storedHour: Int? = null,
+        private var storedMinute: Int? = null
     ) {
         private val context = mockk<Context>()
         private val sharedPreferences = mockk<SharedPreferences>()
@@ -344,6 +429,24 @@ class AutomaticProcessingPreferencesTest {
             } answers {
                 storedValue ?: AutomaticProcessingPreferences.DEFAULT_ENABLED
             }
+            every {
+                sharedPreferences.getString(
+                    AutomaticProcessingPreferences.KEY_PROCESSING_MODE,
+                    null
+                )
+            } answers { storedMode }
+            every {
+                sharedPreferences.getInt(
+                    AutomaticProcessingPreferences.KEY_DAILY_PROMPT_HOUR,
+                    DailySyncSchedule.DEFAULT_HOUR
+                )
+            } answers { storedHour ?: DailySyncSchedule.DEFAULT_HOUR }
+            every {
+                sharedPreferences.getInt(
+                    AutomaticProcessingPreferences.KEY_DAILY_PROMPT_MINUTE,
+                    DailySyncSchedule.DEFAULT_MINUTE
+                )
+            } answers { storedMinute ?: DailySyncSchedule.DEFAULT_MINUTE }
             every { sharedPreferences.edit() } returns editor
             every {
                 editor.putBoolean(
@@ -352,6 +455,33 @@ class AutomaticProcessingPreferencesTest {
                 )
             } answers {
                 storedValue = secondArg()
+                editor
+            }
+            every {
+                editor.putString(
+                    AutomaticProcessingPreferences.KEY_PROCESSING_MODE,
+                    any()
+                )
+            } answers {
+                storedMode = secondArg()
+                editor
+            }
+            every {
+                editor.putInt(
+                    AutomaticProcessingPreferences.KEY_DAILY_PROMPT_HOUR,
+                    any()
+                )
+            } answers {
+                storedHour = secondArg()
+                editor
+            }
+            every {
+                editor.putInt(
+                    AutomaticProcessingPreferences.KEY_DAILY_PROMPT_MINUTE,
+                    any()
+                )
+            } answers {
+                storedMinute = secondArg()
                 editor
             }
             every { editor.commit() } returns true
