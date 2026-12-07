@@ -403,17 +403,22 @@ class SmsParserWorker(
                     applyExactTerminalNotification(
                         settledOwnedClaim = discarded,
                         onOwned = {
-                            if (processing.reason == PipelineService.SkipReason.RETAINED_FOR_REVIEW) {
-                                SmsNotificationHelper.showFailureNotification(
-                                    applicationContext,
-                                    candidate.candidateKey,
-                                    "Saved locally for review; no transaction was added."
-                                )
-                            } else {
-                                SmsNotificationHelper.showSkippedNotification(
-                                    applicationContext,
-                                    candidate.candidateKey
-                                )
+                            when (skippedCandidateNotificationAction(processing.reason)) {
+                                SkippedCandidateNotificationAction.SHOW_RETAINED_FOR_REVIEW -> {
+                                    SmsNotificationHelper.showFailureNotification(
+                                        applicationContext,
+                                        candidate.candidateKey,
+                                        "Saved locally for review; no transaction was added."
+                                    )
+                                }
+                                SkippedCandidateNotificationAction.CANCEL_SILENTLY -> {
+                                    // Stay silent on non-transactional/rejected SMS in Instant mode,
+                                    // clearing any in-progress notification without posting "SMS Skipped".
+                                    SmsNotificationHelper.cancelCandidateNotification(
+                                        applicationContext,
+                                        candidate.candidateKey
+                                    )
+                                }
                             }
                         },
                         onStale = {
@@ -1040,6 +1045,20 @@ internal suspend fun rethrowAfterNonCancellableSettlement(
     }
     settlementFailure?.let(cancelled::addSuppressed)
     throw cancelled
+}
+
+internal enum class SkippedCandidateNotificationAction {
+    SHOW_RETAINED_FOR_REVIEW,
+    CANCEL_SILENTLY
+}
+
+internal fun skippedCandidateNotificationAction(
+    reason: PipelineService.SkipReason
+): SkippedCandidateNotificationAction = when (reason) {
+    PipelineService.SkipReason.RETAINED_FOR_REVIEW ->
+        SkippedCandidateNotificationAction.SHOW_RETAINED_FOR_REVIEW
+    else ->
+        SkippedCandidateNotificationAction.CANCEL_SILENTLY
 }
 
 internal suspend fun protectSmsParserChain(

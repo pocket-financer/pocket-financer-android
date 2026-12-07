@@ -29,7 +29,7 @@ class DailySyncPromptScheduler internal constructor(
     private val setupImportStore: SetupImportStore,
     private val isOnboardingCompleted: () -> Boolean,
     private val nowProvider: () -> ZonedDateTime,
-    private val enqueuePromptWork: (delayMillis: Long) -> Unit,
+    private val enqueuePromptWork: (delayMillis: Long, policy: ExistingWorkPolicy) -> Unit,
     private val cancelPromptWork: () -> Unit,
     private val cancelPromptNotification: () -> Unit
 ) {
@@ -47,14 +47,14 @@ class DailySyncPromptScheduler internal constructor(
                 .getBoolean(SetupImportStore.KEY_ONBOARDING_COMPLETED, false)
         },
         nowProvider = { ZonedDateTime.now() },
-        enqueuePromptWork = { delayMillis ->
+        enqueuePromptWork = { delayMillis, policy ->
             val request = OneTimeWorkRequestBuilder<DailySyncPromptWorker>()
                 .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
                 .addTag(WORK_TAG)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                policy,
                 request
             )
         },
@@ -66,7 +66,7 @@ class DailySyncPromptScheduler internal constructor(
         }
     )
 
-    fun reconcileSchedule() {
+    fun reconcileSchedule(forceReplace: Boolean = false) {
         if (!shouldSchedule()) {
             cancel()
             return
@@ -76,8 +76,13 @@ class DailySyncPromptScheduler internal constructor(
             now = nowProvider(),
             schedule = schedule
         )
+        val policy = if (forceReplace) {
+            ExistingWorkPolicy.REPLACE
+        } else {
+            ExistingWorkPolicy.KEEP
+        }
         runCatching {
-            enqueuePromptWork(delayMillis)
+            enqueuePromptWork(delayMillis, policy)
         }.onFailure { error ->
             Log.e(TAG, "Could not schedule daily sync prompt work", error)
         }
@@ -94,7 +99,7 @@ class DailySyncPromptScheduler internal constructor(
             schedule = schedule
         )
         runCatching {
-            enqueuePromptWork(delayMillis)
+            enqueuePromptWork(delayMillis, ExistingWorkPolicy.REPLACE)
         }.onFailure { error ->
             Log.e(TAG, "Could not reschedule next-day sync prompt work", error)
         }

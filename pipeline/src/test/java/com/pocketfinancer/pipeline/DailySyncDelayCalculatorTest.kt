@@ -106,7 +106,7 @@ class DailySyncDelayCalculatorTest {
     }
 
     @Test
-    fun `next day helper always schedules for tomorrow`() {
+    fun `next day helper rolls to tomorrow when run slightly early within anti-double-fire guard`() {
         val zone = ZoneId.of("UTC")
         val earlyRun = ZonedDateTime.of(2026, 6, 15, 20, 59, 50, 0, zone)
 
@@ -116,5 +116,59 @@ class DailySyncDelayCalculatorTest {
         )
 
         assertEquals(24 * 3_600_000L + 10_000L, delay)
+    }
+
+    @Test
+    fun `after midnight Doze deferral schedules today instead of skipping a full day`() {
+        val zone = ZoneId.of("Asia/Kolkata")
+        val afterMidnightRun = ZonedDateTime.of(2026, 6, 16, 0, 5, 0, 0, zone)
+
+        val next = DailySyncDelayCalculator.nextTriggerTimeAfterRun(
+            now = afterMidnightRun,
+            hour = 21,
+            minute = 0
+        )
+        val delay = DailySyncDelayCalculator.calculateNextDayDelayMillis(
+            now = afterMidnightRun,
+            schedule = DailySyncSchedule(hour = 21, minute = 0)
+        )
+
+        assertEquals(ZonedDateTime.of(2026, 6, 16, 21, 0, 0, 0, zone), next)
+        assertEquals(20 * 3_600_000L + 55 * 60_000L, delay)
+    }
+
+    @Test
+    fun `morning Doze deferral for late-night schedule still schedules same day`() {
+        val zone = ZoneId.of("UTC")
+        val morningRun = ZonedDateTime.of(2026, 6, 16, 7, 0, 0, 0, zone)
+
+        val next = DailySyncDelayCalculator.nextTriggerTimeAfterRun(
+            now = morningRun,
+            hour = 23,
+            minute = 30
+        )
+
+        assertEquals(ZonedDateTime.of(2026, 6, 16, 23, 30, 0, 0, zone), next)
+    }
+
+    @Test
+    fun `after run respects anti-double-fire guard boundary`() {
+        val zone = ZoneId.of("UTC")
+        val withinGuard = ZonedDateTime.of(2026, 6, 16, 20, 50, 0, 0, zone)
+        val outsideGuard = ZonedDateTime.of(2026, 6, 16, 20, 44, 0, 0, zone)
+        val afterTarget = ZonedDateTime.of(2026, 6, 16, 21, 5, 0, 0, zone)
+
+        assertEquals(
+            ZonedDateTime.of(2026, 6, 17, 21, 0, 0, 0, zone),
+            DailySyncDelayCalculator.nextTriggerTimeAfterRun(withinGuard, hour = 21, minute = 0)
+        )
+        assertEquals(
+            ZonedDateTime.of(2026, 6, 16, 21, 0, 0, 0, zone),
+            DailySyncDelayCalculator.nextTriggerTimeAfterRun(outsideGuard, hour = 21, minute = 0)
+        )
+        assertEquals(
+            ZonedDateTime.of(2026, 6, 17, 21, 0, 0, 0, zone),
+            DailySyncDelayCalculator.nextTriggerTimeAfterRun(afterTarget, hour = 21, minute = 0)
+        )
     }
 }

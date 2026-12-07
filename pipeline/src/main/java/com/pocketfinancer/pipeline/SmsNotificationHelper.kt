@@ -18,18 +18,46 @@ object SmsNotificationHelper {
     const val CHANNEL_ID = "sms_parsing_channel"
     const val DAILY_PROMPT_CHANNEL_ID = "sms_daily_prompt_channel"
     const val DAILY_PROMPT_NOTIFICATION_ID = 20003
+    const val EXTRA_START_DAILY_SYNC = "com.pocketfinancer.EXTRA_START_DAILY_SYNC"
     private const val SUMMARY_NOTIFICATION_ID = 99999
+
+    /**
+     * Idempotently ensures all notification channels exist, including
+     * [CHANNEL_ID] and [DAILY_PROMPT_CHANNEL_ID].
+     */
+    fun ensureChannels(context: Context) {
+        createNotificationChannel(context)
+    }
+
+    internal data class ChannelSpec(
+        val id: String,
+        val name: String,
+        val description: String,
+        val importance: Int
+    )
+
+    internal val requiredChannels: List<ChannelSpec> = listOf(
+        ChannelSpec(
+            id = CHANNEL_ID,
+            name = "SMS Transaction Sync",
+            description = "Displays stages of local transaction SMS parsing and sync alerts.",
+            importance = NotificationManager.IMPORTANCE_LOW
+        ),
+        ChannelSpec(
+            id = DAILY_PROMPT_CHANNEL_ID,
+            name = "Daily Transaction Sync",
+            description = "Daily reminder when recent SMS alerts are ready to review locally.",
+            importance = NotificationManager.IMPORTANCE_DEFAULT
+        )
+    )
 
     /**
      * Create the notification channels required for posting notifications on API 26+.
      */
     fun createNotificationChannel(context: Context) {
-        val name = "SMS Transaction Sync"
-        val descriptionText =
-            "Displays stages of local transaction SMS parsing and sync alerts."
-        val importance = NotificationManager.IMPORTANCE_LOW
-        val channel = NotificationChannel(CHANNEL_ID, name, importance).apply {
-            description = descriptionText
+        val spec = requiredChannels[0]
+        val channel = NotificationChannel(spec.id, spec.name, spec.importance).apply {
+            description = spec.description
         }
         val notificationManager: NotificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -41,12 +69,9 @@ object SmsNotificationHelper {
      * Create the notification channel for scheduled daily transaction sync prompts.
      */
     fun createDailyPromptChannel(context: Context) {
-        val name = "Daily Transaction Sync"
-        val descriptionText =
-            "Daily reminder when recent SMS alerts are ready to review locally."
-        val importance = NotificationManager.IMPORTANCE_DEFAULT
-        val channel = NotificationChannel(DAILY_PROMPT_CHANNEL_ID, name, importance).apply {
-            description = descriptionText
+        val spec = requiredChannels[1]
+        val channel = NotificationChannel(spec.id, spec.name, spec.importance).apply {
+            description = spec.description
         }
         val notificationManager: NotificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -74,6 +99,21 @@ object SmsNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
+
+    internal fun createDailySyncContentIntent(context: Context): Intent =
+        (context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        } ?: Intent()).apply {
+            putExtra(EXTRA_START_DAILY_SYNC, true)
+        }
+
+    private fun getDailySyncContentPendingIntent(context: Context): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            DAILY_PROMPT_NOTIFICATION_ID,
+            createDailySyncContentIntent(context),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
     @SuppressLint("MissingPermission")
     private fun notifyIfPermitted(
@@ -281,7 +321,7 @@ object SmsNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setOngoing(false)
             .setAutoCancel(true)
-            .setContentIntent(getAppPendingIntent(context))
+            .setContentIntent(getDailySyncContentPendingIntent(context))
             .addAction(
                 android.R.drawable.stat_notify_sync,
                 "Sync Now",

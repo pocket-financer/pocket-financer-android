@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.sms.SmsRepository
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
+import com.pocketfinancer.ui.home.DailySyncPromptScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +37,8 @@ data class OnboardingUiState(
 class OnboardingViewModel @Inject constructor(
     private val smsRepository: SmsRepository,
     private val setupImportStore: SetupImportStore,
-    private val processingConfiguration: ProcessingConfigurationRepository
+    private val processingConfiguration: ProcessingConfigurationRepository,
+    private val dailySyncPromptScheduler: DailySyncPromptScheduler
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(OnboardingUiState())
@@ -102,6 +104,7 @@ class OnboardingViewModel @Inject constructor(
 
     private fun unlockAppShell() {
         setupImportStore.tryCompleteRequiredPermissions() ?: return
+        dailySyncPromptScheduler.reconcileSchedule(forceReplace = false)
         _state.value = _state.value.copy(
             step = OnboardingStep.COMPLETED,
             hasPermissions = true

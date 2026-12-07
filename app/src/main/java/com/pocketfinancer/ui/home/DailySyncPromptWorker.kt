@@ -9,6 +9,7 @@ import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.PipelineService
 import com.pocketfinancer.pipeline.SmsNotificationHelper
 import com.pocketfinancer.pipeline.SmsProcessingMode
+import com.pocketfinancer.pipeline.sms.SmsPrefilter
 import com.pocketfinancer.setup.AdaptiveHistoryScanPolicy
 import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.sms.SmsRepository
@@ -162,6 +163,7 @@ internal suspend fun executeDailySyncPromptCheck(
         var eligibleCount = 0
         for (message in rawMessages) {
             if (
+                SmsPrefilter.evaluate(message.body).passed &&
                 pipelineService.discoveryDisposition(message) ==
                 PipelineService.DiscoverySourceDisposition.PROCESS
             ) {

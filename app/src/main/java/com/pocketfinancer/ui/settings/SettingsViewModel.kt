@@ -150,7 +150,8 @@ data class SettingsUiState(
             !flowBusy &&
             !downloadState.isDownloading &&
             !loadingModel &&
-            !resetRunning
+            !resetRunning &&
+            !automaticProcessingChangeRunning
 }
 
 private data class ActiveModelRefreshKey(
@@ -238,11 +239,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             slmProcessingPreferences.strictSpanCoordinates.collect { enabled ->
                 _state.value = _state.value.copy(strictSpanCoordinates = enabled)
-            }
-        }
-        viewModelScope.launch {
-            automaticProcessingPreferences.enabled.collect { enabled ->
-                _state.value = _state.value.copy(processIncomingSms = enabled)
             }
         }
         viewModelScope.launch {
@@ -683,15 +679,6 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
-    fun toggleProcessIncomingSms() {
-        setProcessIncomingSms(!_state.value.processIncomingSms)
-    }
-
-    fun setProcessIncomingSms(enabled: Boolean) {
-        if (_state.value.automaticProcessingChangeRunning) return
-        changeAutomaticProcessing(enabled = enabled)
-    }
-
     fun setSmsProcessingMode(mode: SmsProcessingMode) {
         if (_state.value.automaticProcessingChangeRunning) return
         if (
@@ -709,7 +696,7 @@ class SettingsViewModel @Inject constructor(
                 automaticProcessingPreferences.setMode(mode) {
                     smsWorkController.discardPendingAutomaticWork()
                 }
-                dailySyncPromptScheduler.reconcileSchedule()
+                dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -730,7 +717,7 @@ class SettingsViewModel @Inject constructor(
                                 (error.message ?: "unknown error")
                     }
                 )
-                dailySyncPromptScheduler.reconcileSchedule()
+                dailySyncPromptScheduler.reconcileSchedule(forceReplace = false)
             } finally {
                 _state.value = _state.value.copy(
                     automaticProcessingChangeRunning = false
@@ -756,7 +743,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 automaticProcessingPreferences.setDailySchedule(schedule)
-                dailySyncPromptScheduler.reconcileSchedule()
+                dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -878,54 +865,6 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    private fun changeAutomaticProcessing(
-        enabled: Boolean
-    ) {
-        _state.value = _state.value.copy(
-            automaticProcessingChangeRunning = true,
-            automaticProcessingError = null
-        )
-        viewModelScope.launch {
-            try {
-                when {
-                    !enabled ->
-                        automaticProcessingPreferences.disableAndCleanupPending {
-                            smsWorkController.discardPendingAutomaticWork()
-                        }
-                    else ->
-                        automaticProcessingPreferences.enableAfterCleanupPending {
-                            smsWorkController.discardPendingAutomaticWork()
-                        }
-                }
-                dailySyncPromptScheduler.reconcileSchedule()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val automaticUpdatesStillEnabled =
-                    automaticProcessingPreferences.enabled.value
-                _state.value = _state.value.copy(
-                    automaticProcessingError = when {
-                        !enabled && automaticUpdatesStillEnabled ->
-                            "Automatic SMS processing is still on because turning it off " +
-                                "could not be saved: " +
-                                (error.message ?: "unknown error")
-                        !enabled ->
-                            "Automatic SMS processing is off, but pending-work cleanup failed: " +
-                                (error.message ?: "unknown error")
-                        else ->
-                            "Automatic SMS processing remains off because the change could not " +
-                                "be completed: " +
-                                (error.message ?: "unknown error")
-                    }
-                )
-            } finally {
-                _state.value = _state.value.copy(
-                    automaticProcessingChangeRunning = false
-                )
-            }
-        }
-    }
-
     fun resetOnboarding(onSuccess: () -> Unit) {
         if (resetJob?.isActive == true) return
         if (!_state.value.canResetOnboarding) {
@@ -1009,6 +948,7 @@ class SettingsViewModel @Inject constructor(
                             clearEncryptedData = {
                                 transactionRepository.clearDatabase()
                                 processingConfigurationRepository.clear()
+                                automaticProcessingPreferences.resetToDefaults()
                             },
                             cancelFinancialNotifications = {
                                 NotificationManagerCompat.from(context).cancelAll()

@@ -171,6 +171,29 @@ class AutomaticProcessingPreferences @Inject constructor(
         cleanupPendingAutomatic = cleanup
     )
 
+    /**
+     * Resets SMS processing mode and daily prompt schedule back to defaults
+     * ([DEFAULT_MODE] and [DEFAULT_DAILY_SCHEDULE]) under [consistencyBoundary],
+     * clearing the persisted preference keys.
+     */
+    suspend fun resetToDefaults() = withContext(NonCancellable) {
+        consistencyBoundary.withLock {
+            check(
+                preferences.edit()
+                    .remove(KEY_PROCESSING_MODE)
+                    .remove(KEY_ENABLED)
+                    .remove(KEY_DAILY_PROMPT_HOUR)
+                    .remove(KEY_DAILY_PROMPT_MINUTE)
+                    .commit()
+            ) {
+                "Could not reset automatic-processing preferences."
+            }
+            _mode.value = DEFAULT_MODE
+            _enabled.value = DEFAULT_MODE == SmsProcessingMode.INSTANT
+            _dailySchedule.value = DEFAULT_DAILY_SCHEDULE
+        }
+    }
+
     private fun loadInitialMode(): SmsProcessingMode {
         val persistedMode = SmsProcessingMode.fromStorageValue(
             preferences.getString(KEY_PROCESSING_MODE, null)

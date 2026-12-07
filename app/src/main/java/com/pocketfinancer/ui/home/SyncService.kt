@@ -292,6 +292,7 @@ class SyncService : Service() {
             runId = runId,
             accepted = true
         )
+        SmsNotificationHelper.cancelDailySyncPromptNotification(this)
         userStopRequestedRunId = null
 
         var retireThroughStartId = startId

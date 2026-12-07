@@ -1,5 +1,10 @@
 package com.pocketfinancer.ui.transactions
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +56,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -65,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
@@ -114,6 +121,28 @@ fun TransactionsScreen(
     val manualSyncPresentation by viewModel.manualSyncPresentation.collectSensitiveManualState()
     val renderedManualSyncState = manualSyncPresentation ?: aggregateManualSyncState
     val colors = PocketFinancerTheme.colors
+    val context = LocalContext.current
+    var pendingSyncAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        pendingSyncAction?.invoke()
+        pendingSyncAction = null
+    }
+    val requestNotificationThenRun: (() -> Unit) -> Unit = { action ->
+        val needsRuntimePermission =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+        if (needsRuntimePermission) {
+            pendingSyncAction = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
+        }
+    }
 
     var isSearching by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
@@ -202,7 +231,7 @@ fun TransactionsScreen(
                 if (activeLiveSummary != null) {
                     onInspectLiveEngine(activeLiveSummary.target)
                 } else {
-                    viewModel.triggerRecentSync()
+                    requestNotificationThenRun { viewModel.triggerRecentSync() }
                 }
             },
             onSelectDirection = viewModel::updateDirectionFilter,
