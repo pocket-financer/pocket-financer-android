@@ -411,20 +411,26 @@ class SettingsViewModelTest {
 
             assertEquals(SmsProcessingMode.DAILY_PROMPT, viewModel.state.value.smsProcessingMode)
             assertFalse(viewModel.state.value.processIncomingSms)
-            verify(exactly = 1) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+            verify(exactly = 1) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
+            }
 
             viewModel.setDailySyncSchedule(hour = 8, minute = 30)
             runCurrent()
 
             assertEquals(DailySyncSchedule(8, 30), viewModel.state.value.dailySyncSchedule)
-            verify(exactly = 2) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+            verify(exactly = 2) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
+            }
 
             viewModel.setSmsProcessingMode(SmsProcessingMode.INSTANT)
             runCurrent()
 
             assertEquals(SmsProcessingMode.INSTANT, viewModel.state.value.smsProcessingMode)
             assertTrue(viewModel.state.value.processIncomingSms)
-            verify(exactly = 3) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+            verify(exactly = 3) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
+            }
             coVerify(atLeast = 1) { fixture.smsWorkController.discardPendingAutomaticWork() }
 
             viewModel.setSmsProcessingMode(SmsProcessingMode.MANUAL)
@@ -432,7 +438,9 @@ class SettingsViewModelTest {
 
             assertEquals(SmsProcessingMode.MANUAL, viewModel.state.value.smsProcessingMode)
             assertFalse(viewModel.state.value.processIncomingSms)
-            verify(exactly = 4) { fixture.dailySyncPromptScheduler.reconcileSchedule() }
+            verify(exactly = 4) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
+            }
         }
 
     @Test
@@ -460,6 +468,9 @@ class SettingsViewModelTest {
 
                 assertTrue(succeeded)
                 verify(atLeast = 1) { fixture.dailySyncPromptScheduler.cancel() }
+                coVerify(exactly = 1) {
+                    fixture.automaticProcessingPreferences.resetToDefaults()
+                }
             } finally {
                 unmockkStatic(androidx.core.app.NotificationManagerCompat::class)
                 unmockkObject(SyncService.Companion)
@@ -478,29 +489,38 @@ class SettingsViewModelTest {
 
             runCurrent()
             assertTrue(viewModel.state.value.processIncomingSms)
+            assertEquals(SmsProcessingMode.INSTANT, viewModel.state.value.smsProcessingMode)
 
-            viewModel.setProcessIncomingSms(false)
+            viewModel.setSmsProcessingMode(SmsProcessingMode.MANUAL)
             runCurrent()
 
             assertFalse(viewModel.state.value.processIncomingSms)
+            assertEquals(SmsProcessingMode.MANUAL, viewModel.state.value.smsProcessingMode)
             coVerify(exactly = 1) {
                 fixture.automaticProcessingPreferences
-                    .disableAndCleanupPending(any())
+                    .setMode(SmsProcessingMode.MANUAL, any())
             }
             coVerify(exactly = 1) {
                 fixture.smsWorkController.discardPendingAutomaticWork()
             }
+            verify(exactly = 1) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
+            }
 
-            viewModel.setProcessIncomingSms(true)
+            viewModel.setSmsProcessingMode(SmsProcessingMode.INSTANT)
             runCurrent()
 
             assertTrue(viewModel.state.value.processIncomingSms)
+            assertEquals(SmsProcessingMode.INSTANT, viewModel.state.value.smsProcessingMode)
             coVerify(exactly = 1) {
                 fixture.automaticProcessingPreferences
-                    .enableAfterCleanupPending(any())
+                    .setMode(SmsProcessingMode.INSTANT, any())
             }
             coVerify(exactly = 2) {
                 fixture.smsWorkController.discardPendingAutomaticWork()
+            }
+            verify(exactly = 2) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
             }
         }
 
@@ -514,16 +534,19 @@ class SettingsViewModelTest {
             val viewModel = fixture.createViewModel()
             runCurrent()
 
-            viewModel.setProcessIncomingSms(false)
+            viewModel.setSmsProcessingMode(SmsProcessingMode.MANUAL)
             runCurrent()
 
             assertFalse(viewModel.state.value.processIncomingSms)
             assertTrue(viewModel.state.value.automaticProcessingError!!.contains("cleanup failed"))
+            verify(exactly = 1) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = false)
+            }
 
             coEvery {
                 fixture.smsWorkController.discardPendingAutomaticWork()
             } returns 2
-            viewModel.setProcessIncomingSms(true)
+            viewModel.setSmsProcessingMode(SmsProcessingMode.INSTANT)
             runCurrent()
 
             assertTrue(viewModel.state.value.processIncomingSms)
@@ -536,12 +559,12 @@ class SettingsViewModelTest {
             val fixture = fixture(automaticProcessingInitiallyEnabled = true)
             coEvery {
                 fixture.automaticProcessingPreferences
-                    .disableAndCleanupPending(any())
+                    .setMode(SmsProcessingMode.MANUAL, any())
             } throws IllegalStateException("preference storage unavailable")
             val viewModel = fixture.createViewModel()
             runCurrent()
 
-            viewModel.setProcessIncomingSms(false)
+            viewModel.setSmsProcessingMode(SmsProcessingMode.MANUAL)
             runCurrent()
 
             assertTrue(viewModel.state.value.processIncomingSms)
@@ -552,6 +575,9 @@ class SettingsViewModelTest {
             coVerify(exactly = 0) {
                 fixture.smsWorkController.discardPendingAutomaticWork()
             }
+            verify(exactly = 1) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = false)
+            }
         }
 
     @Test
@@ -560,15 +586,15 @@ class SettingsViewModelTest {
             val fixture = fixture(automaticProcessingInitiallyEnabled = false)
             coEvery {
                 fixture.automaticProcessingPreferences
-                    .enableAfterCleanupPending(any())
+                    .setMode(SmsProcessingMode.INSTANT, any())
             } coAnswers {
-                firstArg<suspend () -> Int>().invoke()
+                secondArg<suspend () -> Int>().invoke()
                 throw IllegalStateException("preference storage unavailable")
             }
             val viewModel = fixture.createViewModel()
             runCurrent()
 
-            viewModel.setProcessIncomingSms(true)
+            viewModel.setSmsProcessingMode(SmsProcessingMode.INSTANT)
             runCurrent()
 
             assertFalse(viewModel.state.value.processIncomingSms)
@@ -584,6 +610,69 @@ class SettingsViewModelTest {
                 fixture.smsWorkController.discardPendingAutomaticWork()
             }
         }
+
+    @Test
+    fun `daily time change reconciles schedule with forceReplace and blocks reset while running`() =
+        runTest(dispatcher) {
+            assertFalse(
+                SettingsUiState(automaticProcessingChangeRunning = true).canResetOnboarding
+            )
+            val fixture = fixture(automaticProcessingInitiallyEnabled = false)
+            val viewModel = fixture.createViewModel()
+            runCurrent()
+
+            viewModel.setDailySyncSchedule(hour = 8, minute = 30)
+            runCurrent()
+
+            assertEquals(
+                DailySyncSchedule(hour = 8, minute = 30),
+                viewModel.state.value.dailySyncSchedule
+            )
+            verify(exactly = 1) {
+                fixture.dailySyncPromptScheduler.reconcileSchedule(forceReplace = true)
+            }
+        }
+
+    @Test
+    fun `notification permission prompt and compact time input helpers cover daily and instant modes`() {
+        assertTrue(
+            shouldRequestNotificationPermissionForMode(
+                mode = SmsProcessingMode.DAILY_PROMPT,
+                sdkInt = 33,
+                notificationRuntimePermissionGranted = false
+            )
+        )
+        assertTrue(
+            shouldRequestNotificationPermissionForMode(
+                mode = SmsProcessingMode.INSTANT,
+                sdkInt = 33,
+                notificationRuntimePermissionGranted = false
+            )
+        )
+        assertFalse(
+            shouldRequestNotificationPermissionForMode(
+                mode = SmsProcessingMode.MANUAL,
+                sdkInt = 33,
+                notificationRuntimePermissionGranted = false
+            )
+        )
+        assertFalse(
+            shouldRequestNotificationPermissionForMode(
+                mode = SmsProcessingMode.INSTANT,
+                sdkInt = 32,
+                notificationRuntimePermissionGranted = false
+            )
+        )
+        assertFalse(
+            shouldRequestNotificationPermissionForMode(
+                mode = SmsProcessingMode.DAILY_PROMPT,
+                sdkInt = 33,
+                notificationRuntimePermissionGranted = true
+            )
+        )
+        assertTrue(shouldDefaultToCompactTimeInput(screenHeightDp = 411))
+        assertFalse(shouldDefaultToCompactTimeInput(screenHeightDp = 800))
+    }
 
     @Test
     fun `settings never constructs synthetic test SMS or writes to transaction repository`() =
@@ -960,6 +1049,13 @@ class SettingsViewModelTest {
             automaticProcessingPreferences.setDailySchedule(any())
         } coAnswers {
             dailySyncSchedule.value = firstArg()
+        }
+        coEvery {
+            automaticProcessingPreferences.resetToDefaults()
+        } coAnswers {
+            smsProcessingMode.value = AutomaticProcessingPreferences.DEFAULT_MODE
+            automaticProcessing.value = AutomaticProcessingPreferences.DEFAULT_ENABLED
+            dailySyncSchedule.value = AutomaticProcessingPreferences.DEFAULT_DAILY_SCHEDULE
         }
         every { preferences.gbnfGrammarEnabled } returns gbnf
         every { preferences.setGbnfGrammarEnabled(any()) } answers {

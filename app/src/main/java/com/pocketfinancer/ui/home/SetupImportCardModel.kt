@@ -5,6 +5,7 @@ import com.pocketfinancer.setup.SetupImportState
 import com.pocketfinancer.setup.SetupImportStatus
 import com.pocketfinancer.setup.SetupPauseReason
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -59,6 +60,12 @@ internal fun setupImportCardModel(
     state: SetupImportState,
     automaticProcessingEnabled: Boolean =
         AutomaticProcessingPreferences.DEFAULT_ENABLED,
+    smsProcessingMode: SmsProcessingMode =
+        if (automaticProcessingEnabled) {
+            SmsProcessingMode.INSTANT
+        } else {
+            SmsProcessingMode.MANUAL
+        },
     isCancelling: Boolean = false,
     isFinishing: Boolean = false,
     isPreparingModel: Boolean = false,
@@ -356,10 +363,10 @@ internal fun setupImportCardModel(
     SetupImportStatus.READY_NO_HISTORY -> if (openReviewCount > 0) {
         retainedReviewCard(state, openReviewCount)
     } else SetupImportCardModel(
-        eyebrow = if (automaticProcessingEnabled) {
-            "READY FOR THE NEXT ALERT"
-        } else {
-            "READY · AUTOMATIC SMS PROCESSING OFF"
+        eyebrow = when (smsProcessingMode) {
+            SmsProcessingMode.INSTANT -> "READY FOR THE NEXT ALERT"
+            SmsProcessingMode.DAILY_PROMPT -> "READY · DAILY SYNC PROMPT ON"
+            SmsProcessingMode.MANUAL -> "READY · AUTOMATIC SMS PROCESSING OFF"
         },
         title = when (state.emptyReason) {
             SetupEmptyReason.EMPTY_INBOX ->
@@ -379,12 +386,15 @@ internal fun setupImportCardModel(
                 append("Open saved alert reviews to check for retained alerts. ")
             }
             append(coverageDescription(state))
-            if (automaticProcessingEnabled) {
-                append(
+            when (smsProcessingMode) {
+                SmsProcessingMode.INSTANT -> append(
                     " Pocket Financer will capture the next eligible alert."
                 )
-            } else {
-                append(
+                SmsProcessingMode.DAILY_PROMPT -> append(
+                    " Pocket Financer will notify you at your daily sync time " +
+                        "when new eligible alerts are ready, or you can tap Sync on Home anytime."
+                )
+                SmsProcessingMode.MANUAL -> append(
                     " Pocket Financer will not process new alerts " +
                         "automatically. Run a manual scan or turn automatic " +
                         "SMS processing on."

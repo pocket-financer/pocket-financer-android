@@ -104,15 +104,17 @@ internal fun handleDailySyncAction(
         return false
     }
 
-    cancelPromptNotification()
-
     if (!isOnboardingCompleted || !generationIsCurrent) {
+        cancelPromptNotification()
         return false
     }
 
+    var shouldCancelStalePrompt = false
     val runId = homeSyncManager.withSmsOperationStartBoundary {
-        if (
-            setupImportStore.isLocalFinancialErasePending() ||
+        if (setupImportStore.isLocalFinancialErasePending()) {
+            shouldCancelStalePrompt = true
+            null
+        } else if (
             onboardingSyncManager.syncState.value.isRunning ||
             manualSmsOperationIsRunning(
                 state = homeSyncManager.syncState.value,
@@ -127,11 +129,31 @@ internal fun handleDailySyncAction(
         } else {
             homeSyncManager.tryReserveServiceStart()
         }
-    } ?: return false
+    }
+    if (shouldCancelStalePrompt) {
+        cancelPromptNotification()
+    }
+    if (runId == null) {
+        return false
+    }
 
     return try {
         startSyncService(runId)
+        cancelPromptNotification()
         true
+    } catch (error: IllegalStateException) {
+        // Covers Android 12+ ForegroundServiceStartNotAllowedException (including
+        // Android 15+ dataSync quota limits). Release the reservation and keep
+        // ID=20003 visible so the user can tap the notification body to open the
+        // app and run sync in the foreground.
+        homeSyncManager.acknowledgeServiceStart(
+            runId = runId,
+            accepted = false
+        )
+        runCatching {
+            Log.e("DailySyncActionReceiver", "Foreground service start not allowed from daily prompt", error)
+        }
+        false
     } catch (error: RuntimeException) {
         homeSyncManager.acknowledgeServiceStart(
             runId = runId,

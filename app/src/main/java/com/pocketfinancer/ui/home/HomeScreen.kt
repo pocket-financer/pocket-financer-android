@@ -106,6 +106,7 @@ import com.pocketfinancer.data.model.TransactionType
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.inference.ModelDownloader
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingOwner
 import com.pocketfinancer.setup.SetupImportState
@@ -285,7 +286,7 @@ fun HomeScreen(
         when (action.target()) {
             SetupCardActionTarget.OPEN_REVIEWS -> onNavigateToTab("reviews")
             SetupCardActionTarget.SCAN_OLDER -> viewModel.scanOlderMessages()
-            SetupCardActionTarget.RETRY_RECENT_SYNC -> viewModel.checkForUnsynced()
+            SetupCardActionTarget.RETRY_RECENT_SYNC -> viewModel.startSync()
             SetupCardActionTarget.START_SETUP -> viewModel.startSetupOrResume()
             SetupCardActionTarget.RESTORE_PERMISSION -> Unit
         }
@@ -354,15 +355,11 @@ fun HomeScreen(
     }
 
     val onSyncClick: () -> Unit = {
-        if (activeLiveSummary != null) {
-            onInspectLiveEngine(activeLiveSummary.target)
-        } else if (renderedManualSyncState.queue.any { it.status == "pending" }) {
-            requestNotificationThenRun { viewModel.startSync() }
-        } else {
-            requestNotificationThenRun {
-                viewModel.resetSyncState()
-                viewModel.checkForUnsynced()
-            }
+        when (resolveHomeSyncTapAction(hasActiveLiveSummary = activeLiveSummary != null)) {
+            HomeSyncTapAction.INSPECT_LIVE_ENGINE ->
+                activeLiveSummary?.let { onInspectLiveEngine(it.target) }
+            HomeSyncTapAction.START_SYNC ->
+                requestNotificationThenRun { viewModel.startSync() }
         }
     }
 
@@ -409,7 +406,7 @@ fun HomeScreen(
                         isFinishing = state.historicalImportFinishing,
                         isPreparingModel = state.historicalImportPreparingModel,
                         modelUpgradeRunning = state.upgradeRecommendation.isRunning,
-                        automaticProcessingEnabled = state.automaticProcessingEnabled,
+                        smsProcessingMode = state.smsProcessingMode,
                         setupActionsEnabled =
                             !state.manualSmsOperationRunning &&
                                 !state.manualOperationStartPending,
@@ -1182,7 +1179,7 @@ private fun SetupImportCard(
     isFinishing: Boolean,
     isPreparingModel: Boolean,
     modelUpgradeRunning: Boolean,
-    automaticProcessingEnabled: Boolean,
+    smsProcessingMode: SmsProcessingMode,
     setupActionsEnabled: Boolean,
     openReviewCount: Int,
     downloadState: ModelDownloader.DownloadState,
@@ -1192,7 +1189,7 @@ private fun SetupImportCard(
     val colors = PocketFinancerTheme.colors
     val model = setupImportCardModel(
         state = state,
-        automaticProcessingEnabled = automaticProcessingEnabled,
+        smsProcessingMode = smsProcessingMode,
         isCancelling = isCancelling,
         isFinishing = isFinishing,
         isPreparingModel = isPreparingModel,
@@ -1476,13 +1473,31 @@ private fun getAccountShortLabel(label: String?): String {
     return if (digits.isNotEmpty()) "$shortBank ··$digits" else label.trim()
 }
 
+internal enum class HomeSyncTapAction {
+    INSPECT_LIVE_ENGINE,
+    START_SYNC
+}
+
+internal fun resolveHomeSyncTapAction(hasActiveLiveSummary: Boolean): HomeSyncTapAction =
+    if (hasActiveLiveSummary) {
+        HomeSyncTapAction.INSPECT_LIVE_ENGINE
+    } else {
+        HomeSyncTapAction.START_SYNC
+    }
+
 internal fun selectedPeriodEmptyMessage(
     selectedPeriod: String,
     totalTransactionCount: Int,
     setupStatus: SetupImportStatus,
     setupFinishing: Boolean = false,
     automaticProcessingEnabled: Boolean =
-        AutomaticProcessingPreferences.DEFAULT_ENABLED
+        AutomaticProcessingPreferences.DEFAULT_ENABLED,
+    smsProcessingMode: SmsProcessingMode =
+        if (automaticProcessingEnabled) {
+            SmsProcessingMode.INSTANT
+        } else {
+            SmsProcessingMode.MANUAL
+        }
 ): String {
     if (totalTransactionCount > 0) {
         return "No spending transactions in the selected ${selectedPeriod.lowercase()} period"
@@ -1502,10 +1517,13 @@ internal fun selectedPeriodEmptyMessage(
         SetupImportStatus.FAILED ->
             "No transactions were saved. The setup card explains what needs attention."
         SetupImportStatus.READY_NO_HISTORY ->
-            if (automaticProcessingEnabled) {
-                "No eligible transaction history was found. The next eligible alert will appear here."
-            } else {
-                "No eligible transaction history was found. Pocket Financer will not process new alerts automatically; scan manually or turn automatic SMS processing on."
+            when (smsProcessingMode) {
+                SmsProcessingMode.INSTANT ->
+                    "No eligible transaction history was found. The next eligible alert will appear here."
+                SmsProcessingMode.DAILY_PROMPT ->
+                    "No eligible transaction history was found. Pocket Financer will prompt you daily when new eligible alerts arrive, or you can tap Sync on Home."
+                SmsProcessingMode.MANUAL ->
+                    "No eligible transaction history was found. Pocket Financer will not process new alerts automatically; scan manually or turn automatic SMS processing on."
             }
         SetupImportStatus.READY ->
             "No saved spending transactions in this period."

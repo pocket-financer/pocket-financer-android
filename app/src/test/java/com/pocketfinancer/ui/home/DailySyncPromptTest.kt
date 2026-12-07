@@ -1,5 +1,6 @@
 package com.pocketfinancer.ui.home
 
+import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
@@ -34,7 +35,7 @@ class DailySyncPromptTest {
     // ─── DailySyncPromptScheduler ───────────────────────────────────────────
 
     @Test
-    fun `scheduler enqueues work when onboarding complete and mode is DAILY_PROMPT`() {
+    fun `scheduler enqueues work with KEEP by default and REPLACE when forceReplace is true`() {
         val modeFlow = MutableStateFlow(SmsProcessingMode.DAILY_PROMPT)
         val scheduleFlow = MutableStateFlow(DailySyncSchedule(hour = 21, minute = 0))
         val prefs = mockk<AutomaticProcessingPreferences>()
@@ -44,7 +45,7 @@ class DailySyncPromptTest {
         val setupStore = mockk<SetupImportStore>()
         every { setupStore.isLocalFinancialErasePending() } returns false
 
-        val enqueuedDelays = mutableListOf<Long>()
+        val enqueued = mutableListOf<Pair<Long, ExistingWorkPolicy>>()
         var workCancelled = 0
         var notificationCancelled = 0
         val now = ZonedDateTime.of(2026, 6, 15, 19, 0, 0, 0, ZoneId.of("UTC"))
@@ -54,16 +55,55 @@ class DailySyncPromptTest {
             setupImportStore = setupStore,
             isOnboardingCompleted = { true },
             nowProvider = { now },
-            enqueuePromptWork = { enqueuedDelays += it },
+            enqueuePromptWork = { delay, policy -> enqueued += delay to policy },
             cancelPromptWork = { workCancelled += 1 },
             cancelPromptNotification = { notificationCancelled += 1 }
         )
 
         scheduler.reconcileSchedule()
+        scheduler.reconcileSchedule(forceReplace = true)
 
-        assertEquals(listOf(2 * 3_600_000L), enqueuedDelays)
+        assertEquals(
+            listOf(
+                2 * 3_600_000L to ExistingWorkPolicy.KEEP,
+                2 * 3_600_000L to ExistingWorkPolicy.REPLACE
+            ),
+            enqueued
+        )
         assertEquals(0, workCancelled)
         assertEquals(0, notificationCancelled)
+    }
+
+    @Test
+    fun `scheduler scheduleNextDay after midnight Doze deferral schedules today with REPLACE`() {
+        val modeFlow = MutableStateFlow(SmsProcessingMode.DAILY_PROMPT)
+        val scheduleFlow = MutableStateFlow(DailySyncSchedule(hour = 21, minute = 0))
+        val prefs = mockk<AutomaticProcessingPreferences>()
+        every { prefs.mode } returns modeFlow
+        every { prefs.dailySchedule } returns scheduleFlow
+
+        val setupStore = mockk<SetupImportStore>()
+        every { setupStore.isLocalFinancialErasePending() } returns false
+
+        val enqueued = mutableListOf<Pair<Long, ExistingWorkPolicy>>()
+        val afterMidnight = ZonedDateTime.of(2026, 6, 16, 0, 5, 0, 0, ZoneId.of("UTC"))
+
+        val scheduler = DailySyncPromptScheduler(
+            automaticProcessingPreferences = prefs,
+            setupImportStore = setupStore,
+            isOnboardingCompleted = { true },
+            nowProvider = { afterMidnight },
+            enqueuePromptWork = { delay, policy -> enqueued += delay to policy },
+            cancelPromptWork = {},
+            cancelPromptNotification = {}
+        )
+
+        scheduler.scheduleNextDay()
+
+        assertEquals(
+            listOf((20 * 3_600_000L + 55 * 60_000L) to ExistingWorkPolicy.REPLACE),
+            enqueued
+        )
     }
 
     @Test
@@ -77,7 +117,7 @@ class DailySyncPromptTest {
         val setupStore = mockk<SetupImportStore>()
         every { setupStore.isLocalFinancialErasePending() } returns false
 
-        val enqueuedDelays = mutableListOf<Long>()
+        val enqueued = mutableListOf<Pair<Long, ExistingWorkPolicy>>()
         var workCancelled = 0
         var notificationCancelled = 0
         val now = ZonedDateTime.of(2026, 6, 15, 19, 0, 0, 0, ZoneId.of("UTC"))
@@ -87,25 +127,25 @@ class DailySyncPromptTest {
             setupImportStore = setupStore,
             isOnboardingCompleted = { true },
             nowProvider = { now },
-            enqueuePromptWork = { enqueuedDelays += it },
+            enqueuePromptWork = { delay, policy -> enqueued += delay to policy },
             cancelPromptWork = { workCancelled += 1 },
             cancelPromptNotification = { notificationCancelled += 1 }
         )
 
         scheduler.reconcileSchedule()
-        assertTrue(enqueuedDelays.isEmpty())
+        assertTrue(enqueued.isEmpty())
         assertEquals(1, workCancelled)
         assertEquals(1, notificationCancelled)
 
         modeFlow.value = SmsProcessingMode.INSTANT
         scheduler.reconcileSchedule()
-        assertTrue(enqueuedDelays.isEmpty())
+        assertTrue(enqueued.isEmpty())
         assertEquals(2, workCancelled)
 
         modeFlow.value = SmsProcessingMode.DAILY_PROMPT
         every { setupStore.isLocalFinancialErasePending() } returns true
         scheduler.reconcileSchedule()
-        assertTrue(enqueuedDelays.isEmpty())
+        assertTrue(enqueued.isEmpty())
         assertEquals(3, workCancelled)
     }
 
@@ -189,13 +229,31 @@ class DailySyncPromptTest {
         }
 
     @Test
+    fun `worker excludes OTP delivery and personal SMS via prefilter and stays silent when none are eligible`() =
+        runTest {
+            val otp = syntheticSms(id = "111", body = "Your OTP is 482910. Do not share.")
+            val delivery = syntheticSms(id = "112", body = "Your package #9921 is out for delivery today.")
+            val personal = syntheticSms(id = "113", body = "Hey, see you at 7pm!")
+            val env = WorkerEnv(inboxMessages = listOf(otp, delivery, personal))
+
+            val result = env.run()
+
+            assertEquals(ListenableWorker.Result.success(), result)
+            assertTrue(env.postedPrompts.isEmpty())
+            assertEquals(1, env.promptCancelledCount)
+            verify(exactly = 1) { env.scheduler.scheduleNextDay() }
+            coVerify(exactly = 0) { env.pipelineService.discoveryDisposition(any()) }
+        }
+
+    @Test
     fun `worker posts count-only prompt stamped with current generation when eligible messages exist`() =
         runTest {
             val sms1 = syntheticSms(id = "201", body = "Rs 250 debited at Bakery One")
             val sms2 = syntheticSms(id = "202", body = "Rs 999 debited at Market Two")
-            val sms3 = syntheticSms(id = "203", body = "Already imported alert")
+            val sms3 = syntheticSms(id = "203", body = "Rs 150 debited at Already Saved Cafe")
+            val sms4 = syntheticSms(id = "204", body = "Your OTP is 482910. Do not share.")
             val env = WorkerEnv(
-                inboxMessages = listOf(sms1, sms2, sms3),
+                inboxMessages = listOf(sms1, sms2, sms3, sms4),
                 runGeneration = 7L
             )
             coEvery { env.pipelineService.discoveryDisposition(sms1) } returns
@@ -262,19 +320,41 @@ class DailySyncPromptTest {
     }
 
     @Test
-    fun `action receiver reconciles missing SMS permission instead of starting SyncService`() {
+    fun `action receiver reconciles missing SMS permission without cancelling prompt notification`() {
         val env = ActionEnv(hasSmsPermissions = false)
+
+        val started = env.invoke()
+
+        assertFalse(started)
+        assertEquals(0, env.cancelledPromptCount)
+        assertTrue(env.startedRunIds.isEmpty())
+        verify(exactly = 1) { env.setupImportStore.reconcilePermission(granted = false) }
+    }
+
+    @Test
+    fun `action receiver keeps prompt notification when another sync is already running`() {
+        val env = ActionEnv(manualSyncRunning = true)
+
+        val started = env.invoke()
+
+        assertFalse(started)
+        assertEquals(0, env.cancelledPromptCount)
+        assertTrue(env.startedRunIds.isEmpty())
+    }
+
+    @Test
+    fun `action receiver cancels stale prompt notification when erase is pending`() {
+        val env = ActionEnv(erasePending = true)
 
         val started = env.invoke()
 
         assertFalse(started)
         assertEquals(1, env.cancelledPromptCount)
         assertTrue(env.startedRunIds.isEmpty())
-        verify(exactly = 1) { env.setupImportStore.reconcilePermission(granted = false) }
     }
 
     @Test
-    fun `action receiver reserves run and starts SyncService when valid`() {
+    fun `action receiver reserves run starts SyncService and cancels prompt when valid`() {
         val env = ActionEnv(reservedRunId = "run-daily-123")
 
         val started = env.invoke()
@@ -285,7 +365,7 @@ class DailySyncPromptTest {
     }
 
     @Test
-    fun `action receiver releases reservation when SyncService start throws`() {
+    fun `action receiver releases reservation and preserves prompt when SyncService start throws`() {
         val env = ActionEnv(
             reservedRunId = "run-daily-fail",
             failServiceStart = true
@@ -294,7 +374,7 @@ class DailySyncPromptTest {
         val started = env.invoke()
 
         assertFalse(started)
-        assertEquals(1, env.cancelledPromptCount)
+        assertEquals(0, env.cancelledPromptCount)
         verify(exactly = 1) {
             env.homeSyncManager.acknowledgeServiceStart(
                 runId = "run-daily-fail",
@@ -383,10 +463,20 @@ class DailySyncPromptTest {
         hasSmsPermissions: Boolean = true,
         setupStatus: SetupImportStatus = SetupImportStatus.READY,
         reservedRunId: String? = "run-1",
+        manualSyncRunning: Boolean = false,
+        erasePending: Boolean = false,
         private val failServiceStart: Boolean = false
     ) {
         val homeSyncManager = mockk<HomeSyncManager>(relaxed = true).apply {
-            every { syncState } returns MutableStateFlow(HomeSyncState())
+            every { syncState } returns MutableStateFlow(
+                HomeSyncState(
+                    status = if (manualSyncRunning) {
+                        HomeSyncState.Status.SYNCING
+                    } else {
+                        HomeSyncState.Status.IDLE
+                    }
+                )
+            )
             every { manualOperationReservation } returns MutableStateFlow(null)
             every { withSmsOperationStartBoundary<String?>(any()) } answers {
                 firstArg<() -> String?>().invoke()
@@ -399,7 +489,7 @@ class DailySyncPromptTest {
             )
         }
         val setupImportStore = mockk<SetupImportStore>(relaxed = true).apply {
-            every { isLocalFinancialErasePending() } returns false
+            every { isLocalFinancialErasePending() } returns erasePending
             every { state } returns MutableStateFlow(
                 SetupImportState(status = setupStatus, modelPrepared = true)
             )

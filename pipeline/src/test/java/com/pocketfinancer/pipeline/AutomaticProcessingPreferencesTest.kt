@@ -118,6 +118,29 @@ class AutomaticProcessingPreferencesTest {
         }
 
     @Test
+    fun `resetToDefaults clears persisted keys and restores manual mode and default schedule`() =
+        runTest {
+            val fixture = Fixture()
+            val preferences = fixture.preferences
+
+            preferences.setMode(SmsProcessingMode.DAILY_PROMPT) { 0 }
+            preferences.setDailySchedule(DailySyncSchedule(hour = 7, minute = 30))
+            assertEquals(SmsProcessingMode.DAILY_PROMPT, preferences.mode.value)
+            assertEquals(DailySyncSchedule(hour = 7, minute = 30), preferences.dailySchedule.value)
+
+            preferences.resetToDefaults()
+
+            assertEquals(SmsProcessingMode.MANUAL, preferences.mode.value)
+            assertFalse(preferences.enabled.value)
+            assertEquals(DailySyncSchedule(hour = 21, minute = 0), preferences.dailySchedule.value)
+
+            val recreated = fixture.recreate()
+            assertEquals(SmsProcessingMode.MANUAL, recreated.mode.value)
+            assertFalse(recreated.enabled.value)
+            assertEquals(DailySyncSchedule(hour = 21, minute = 0), recreated.dailySchedule.value)
+        }
+
+    @Test
     fun `explicit on and off choices survive recreation`() =
         runTest {
             val fixture = Fixture()
@@ -482,6 +505,17 @@ class AutomaticProcessingPreferencesTest {
                 )
             } answers {
                 storedMinute = secondArg()
+                editor
+            }
+            every {
+                editor.remove(any())
+            } answers {
+                when (firstArg<String>()) {
+                    AutomaticProcessingPreferences.KEY_ENABLED -> storedValue = null
+                    AutomaticProcessingPreferences.KEY_PROCESSING_MODE -> storedMode = null
+                    AutomaticProcessingPreferences.KEY_DAILY_PROMPT_HOUR -> storedHour = null
+                    AutomaticProcessingPreferences.KEY_DAILY_PROMPT_MINUTE -> storedMinute = null
+                }
                 editor
             }
             every { editor.commit() } returns true

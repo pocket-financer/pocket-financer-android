@@ -25,6 +25,7 @@ import com.pocketfinancer.pipeline.sms.SmsPrefilter
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import com.pocketfinancer.hardware.DeviceCapabilities
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.hardware.isPublishedModelArtifact
@@ -96,6 +97,8 @@ data class HomeUiState(
     val historicalImportPreparingModel: Boolean = false,
     val manualSmsOperationRunning: Boolean = false,
     val manualOperationStartPending: Boolean = false,
+    val smsProcessingMode: SmsProcessingMode =
+        AutomaticProcessingPreferences.DEFAULT_MODE,
     val automaticProcessingEnabled: Boolean =
         AutomaticProcessingPreferences.DEFAULT_ENABLED,
     val openReviewCount: Int = 0,
@@ -509,7 +512,7 @@ class HomeViewModel @Inject constructor(
         onboardingUiState,
         modelUpgradeSessionDismissalStore.dismissedTierIds,
         setupImportStore.state,
-        automaticProcessingPreferences.enabled,
+        automaticProcessingPreferences.mode,
         appFlowCoordinator.state,
         syncManager.manualOperationReservation,
         processingConfigurationRepository.confirmedPrimaryCurrencyFlow,
@@ -528,7 +531,9 @@ class HomeViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val dismissedTierIds = flows[5] as Set<String>
         val setupImportState = flows[6] as SetupImportState
-        val automaticProcessingEnabled = flows[7] as Boolean
+        val smsProcessingMode = flows[7] as SmsProcessingMode
+        val automaticProcessingEnabled =
+            smsProcessingMode == SmsProcessingMode.INSTANT
         val appFlowState = flows[8] as SlmAppFlowState
         val manualOperationStartPending =
             (flows[9] as ManualOperationReservation?) != null
@@ -663,6 +668,7 @@ class HomeViewModel @Inject constructor(
                     !onboardingSyncState.isCancelling,
             manualSmsOperationRunning = manualSmsOperationRunning,
             manualOperationStartPending = manualOperationStartPending,
+            smsProcessingMode = smsProcessingMode,
             automaticProcessingEnabled = automaticProcessingEnabled,
             openReviewCount = openReviews.size,
             primaryCurrency = primaryCurrency,

@@ -5,6 +5,7 @@ import com.pocketfinancer.setup.FakeSharedPreferences
 import com.pocketfinancer.setup.SetupImportStatus
 import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.sms.SmsRepository
+import com.pocketfinancer.ui.home.DailySyncPromptScheduler
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -25,7 +26,8 @@ class OnboardingViewModelTest {
         val configuration = mockk<ProcessingConfigurationRepository>()
         every { configuration.confirmedPrimaryCurrency() } returns null
         every { configuration.confirmPrimaryCurrency("INR") } returns Unit
-        val viewModel = OnboardingViewModel(repository, store, configuration)
+        val scheduler = mockk<DailySyncPromptScheduler>(relaxed = true)
+        val viewModel = OnboardingViewModel(repository, store, configuration, scheduler)
 
         viewModel.setStep(OnboardingStep.PRIMARY_CURRENCY)
         viewModel.confirmPrimaryCurrency()
@@ -34,6 +36,7 @@ class OnboardingViewModelTest {
         assertEquals(OnboardingStep.COMPLETED, viewModel.state.value.step)
         assertEquals(SetupImportStatus.NOT_STARTED, store.state.value.status)
         assertEquals(true, fake.values[SetupImportStore.KEY_ONBOARDING_COMPLETED])
+        verify(exactly = 1) { scheduler.reconcileSchedule(forceReplace = false) }
     }
 
     @Test
@@ -43,7 +46,12 @@ class OnboardingViewModelTest {
         val store = SetupImportStore(FakeSharedPreferences().preferences, hasSmsPermissions = false)
         val configuration = mockk<ProcessingConfigurationRepository>(relaxed = true)
         every { configuration.confirmedPrimaryCurrency() } returns null
-        val viewModel = OnboardingViewModel(repository, store, configuration)
+        val viewModel = OnboardingViewModel(
+            repository,
+            store,
+            configuration,
+            mockk(relaxed = true)
+        )
 
         viewModel.selectPrimaryCurrency("usd")
         assertEquals("USD", viewModel.state.value.selectedPrimaryCurrency)
@@ -66,7 +74,8 @@ class OnboardingViewModelTest {
         val store = SetupImportStore(FakeSharedPreferences().preferences, hasSmsPermissions = false)
         val configuration = mockk<ProcessingConfigurationRepository>(relaxed = true)
         every { configuration.confirmedPrimaryCurrency() } returns "INR"
-        val viewModel = OnboardingViewModel(repository, store, configuration)
+        val scheduler = mockk<DailySyncPromptScheduler>(relaxed = true)
+        val viewModel = OnboardingViewModel(repository, store, configuration, scheduler)
 
         viewModel.setStep(OnboardingStep.PERMISSIONS)
         viewModel.onPermissionResult(granted = false)
@@ -77,6 +86,7 @@ class OnboardingViewModelTest {
         viewModel.checkPermissions()
         assertEquals(OnboardingStep.COMPLETED, viewModel.state.value.step)
         assertTrue(viewModel.state.value.hasPermissions)
+        verify(exactly = 1) { scheduler.reconcileSchedule(forceReplace = false) }
     }
 
     @Test
@@ -88,13 +98,15 @@ class OnboardingViewModelTest {
         store.beginLocalFinancialErase(nextRunGeneration = 1L)
         val configuration = mockk<ProcessingConfigurationRepository>()
         every { configuration.confirmedPrimaryCurrency() } returns "INR"
-        val viewModel = OnboardingViewModel(repository, store, configuration)
+        val scheduler = mockk<DailySyncPromptScheduler>(relaxed = true)
+        val viewModel = OnboardingViewModel(repository, store, configuration, scheduler)
 
         viewModel.setStep(OnboardingStep.PERMISSIONS)
 
         assertEquals(OnboardingStep.PERMISSIONS, viewModel.state.value.step)
         assertFalse(fake.values[SetupImportStore.KEY_ONBOARDING_COMPLETED] as Boolean)
         assertTrue(store.isLocalFinancialErasePending())
+        verify(exactly = 0) { scheduler.reconcileSchedule(any()) }
     }
 
     @Test

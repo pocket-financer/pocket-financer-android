@@ -19,6 +19,8 @@ import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
 import com.pocketfinancer.pipeline.sms.SmsContractAssets
 import com.pocketfinancer.pipeline.sms.SmsPrefilter
+import com.pocketfinancer.setup.SetupImportStore
+import com.pocketfinancer.sms.SmsRepository
 import com.pocketfinancer.ui.common.CurrencyFormatter
 import com.pocketfinancer.ui.home.HomeSyncManager
 import com.pocketfinancer.ui.home.HomeSyncState
@@ -27,6 +29,7 @@ import com.pocketfinancer.ui.home.SyncSmsItem
 import com.pocketfinancer.ui.home.activeHistoricalSmsForHome
 import com.pocketfinancer.ui.home.hasDiagnosticSourceEvidence
 import com.pocketfinancer.ui.home.historicalImportIsRunning
+import com.pocketfinancer.ui.home.manualRecentSyncAvailable
 import com.pocketfinancer.ui.home.manualSmsOperationIsRunning
 import com.pocketfinancer.ui.home.manualSyncPreDispatchRejectionMessage
 import com.pocketfinancer.ui.home.manualSyncPresentationState
@@ -92,6 +95,8 @@ class TransactionsViewModel private constructor(
     private val appFlowCoordinator: SlmAppFlowCoordinator,
     private val smsReviewRepository: SmsReviewRepository,
     private val processingConfigurationRepository: ProcessingConfigurationRepository?,
+    private val setupImportStore: SetupImportStore?,
+    private val smsRepository: SmsRepository?,
     @Suppress("UNUSED_PARAMETER") unusedMarker: Boolean
 ) : ViewModel() {
 
@@ -105,7 +110,9 @@ class TransactionsViewModel private constructor(
         automaticSmsProcessingActivityStore: AutomaticSmsProcessingActivityStore,
         appFlowCoordinator: SlmAppFlowCoordinator,
         smsReviewRepository: SmsReviewRepository,
-        processingConfigurationRepository: ProcessingConfigurationRepository
+        processingConfigurationRepository: ProcessingConfigurationRepository,
+        setupImportStore: SetupImportStore,
+        smsRepository: SmsRepository
     ) : this(
         context = context,
         transactionRepository = transactionRepository,
@@ -116,6 +123,8 @@ class TransactionsViewModel private constructor(
         appFlowCoordinator = appFlowCoordinator,
         smsReviewRepository = smsReviewRepository,
         processingConfigurationRepository = processingConfigurationRepository,
+        setupImportStore = setupImportStore,
+        smsRepository = smsRepository,
         unusedMarker = false
     )
 
@@ -127,7 +136,9 @@ class TransactionsViewModel private constructor(
         onboardingSyncManager: OnboardingSyncManager,
         automaticSmsProcessingActivityStore: AutomaticSmsProcessingActivityStore,
         appFlowCoordinator: SlmAppFlowCoordinator,
-        smsReviewRepository: SmsReviewRepository
+        smsReviewRepository: SmsReviewRepository,
+        setupImportStore: SetupImportStore? = null,
+        smsRepository: SmsRepository? = null
     ) : this(
         context = context,
         transactionRepository = transactionRepository,
@@ -138,6 +149,8 @@ class TransactionsViewModel private constructor(
         appFlowCoordinator = appFlowCoordinator,
         smsReviewRepository = smsReviewRepository,
         processingConfigurationRepository = null,
+        setupImportStore = setupImportStore,
+        smsRepository = smsRepository,
         unusedMarker = true
     )
 
@@ -352,12 +365,18 @@ class TransactionsViewModel private constructor(
     fun triggerRecentSync() {
         val reservationId = syncManager.withSmsOperationStartBoundary {
             if (
+                setupImportStore?.isLocalFinancialErasePending() == true ||
                 onboardingSyncManager.syncState.value.isRunning ||
                 manualSmsOperationIsRunning(
                     state = syncManager.syncState.value,
                     startPending = syncManager.manualOperationReservation.value != null
-                )
+                ) ||
+                (setupImportStore != null &&
+                    !manualRecentSyncAvailable(setupImportStore.state.value.status))
             ) {
+                null
+            } else if (smsRepository != null && !smsRepository.hasPermissions()) {
+                setupImportStore?.reconcilePermission(granted = false)
                 null
             } else {
                 syncManager.tryReserveServiceStart()
