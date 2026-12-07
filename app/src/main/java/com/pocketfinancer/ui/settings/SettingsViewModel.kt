@@ -23,7 +23,9 @@ import com.pocketfinancer.inference.SlmRuntimeOwner
 import com.pocketfinancer.inference.SlmRuntimePhase
 import com.pocketfinancer.inference.SlmRuntimeState
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
+import com.pocketfinancer.pipeline.DailySyncSchedule
 import com.pocketfinancer.pipeline.SlmProcessingPreferences
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import com.pocketfinancer.pipeline.SmsWorkAdmissionPause
 import com.pocketfinancer.pipeline.SmsWorkController
 import com.pocketfinancer.sms.SmsWorkScheduler
@@ -33,6 +35,7 @@ import com.pocketfinancer.SelectedModelMutationPause
 import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.SlmAppFlowPause
 import com.pocketfinancer.toModelSpec
+import com.pocketfinancer.ui.home.DailySyncPromptScheduler
 import com.pocketfinancer.ui.home.HomeSyncManager
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.ModelUpgradeRecommendation
@@ -97,6 +100,8 @@ data class SettingsUiState(
     val flowBusy: Boolean = false,
     val resetRunning: Boolean = false,
     val processIncomingSms: Boolean = AutomaticProcessingPreferences.DEFAULT_ENABLED,
+    val smsProcessingMode: SmsProcessingMode = AutomaticProcessingPreferences.DEFAULT_MODE,
+    val dailySyncSchedule: DailySyncSchedule = AutomaticProcessingPreferences.DEFAULT_DAILY_SCHEDULE,
     val automaticProcessingChangeRunning: Boolean = false,
     val automaticProcessingError: String? = null,
     val primaryCurrency: String = "INR",
@@ -114,11 +119,17 @@ data class SettingsUiState(
     val notificationRuntimePermissionGranted: Boolean = true,
     val appNotificationsEnabled: Boolean = true,
     val progressNotificationChannelEnabled: Boolean = true,
+    val dailyPromptChannelEnabled: Boolean = true,
     val notificationPermissionGranted: Boolean = true,
     val initialSetupModelPrepared: Boolean = false
 ) {
     val smsPermissionGranted: Boolean
         get() = readSmsPermissionGranted && receiveSmsPermissionGranted
+
+    val dailyPromptNotificationsHealthy: Boolean
+        get() = notificationRuntimePermissionGranted &&
+            appNotificationsEnabled &&
+            dailyPromptChannelEnabled
 
     val canLoadModel: Boolean
         get() = selectedSlm != null &&
@@ -177,6 +188,7 @@ class SettingsViewModel @Inject constructor(
     private val permissionHealthReader: SettingsPermissionHealthReader,
     private val processingConfigurationRepository: ProcessingConfigurationRepository,
     private val smsWorkScheduler: SmsWorkScheduler,
+    private val dailySyncPromptScheduler: DailySyncPromptScheduler,
     private val appearancePreferences: AppearancePreferences,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
 ) : ViewModel() {
@@ -194,6 +206,8 @@ class SettingsViewModel @Inject constructor(
         assessDevice()
         _state.value = _state.value.copy(
             processIncomingSms = automaticProcessingPreferences.enabled.value,
+            smsProcessingMode = automaticProcessingPreferences.mode.value,
+            dailySyncSchedule = automaticProcessingPreferences.dailySchedule.value,
             gbnfGrammarEnabled = slmProcessingPreferences.gbnfGrammarEnabled.value,
             strictSpanCoordinates = slmProcessingPreferences.strictSpanCoordinates.value,
             primaryCurrency = processingConfigurationRepository.confirmedPrimaryCurrency() ?: "INR",
@@ -229,6 +243,19 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             automaticProcessingPreferences.enabled.collect { enabled ->
                 _state.value = _state.value.copy(processIncomingSms = enabled)
+            }
+        }
+        viewModelScope.launch {
+            automaticProcessingPreferences.mode.collect { mode ->
+                _state.value = _state.value.copy(
+                    smsProcessingMode = mode,
+                    processIncomingSms = mode == SmsProcessingMode.INSTANT
+                )
+            }
+        }
+        viewModelScope.launch {
+            automaticProcessingPreferences.dailySchedule.collect { schedule ->
+                _state.value = _state.value.copy(dailySyncSchedule = schedule)
             }
         }
         viewModelScope.launch {
@@ -665,6 +692,87 @@ class SettingsViewModel @Inject constructor(
         changeAutomaticProcessing(enabled = enabled)
     }
 
+    fun setSmsProcessingMode(mode: SmsProcessingMode) {
+        if (_state.value.automaticProcessingChangeRunning) return
+        if (
+            _state.value.smsProcessingMode == mode &&
+            _state.value.automaticProcessingError == null
+        ) {
+            return
+        }
+        _state.value = _state.value.copy(
+            automaticProcessingChangeRunning = true,
+            automaticProcessingError = null
+        )
+        viewModelScope.launch {
+            try {
+                automaticProcessingPreferences.setMode(mode) {
+                    smsWorkController.discardPendingAutomaticWork()
+                }
+                dailySyncPromptScheduler.reconcileSchedule()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val currentMode = automaticProcessingPreferences.mode.value
+                _state.value = _state.value.copy(
+                    automaticProcessingError = when {
+                        mode != SmsProcessingMode.INSTANT &&
+                            currentMode == SmsProcessingMode.INSTANT ->
+                            "Instant SMS processing is still on because switching to ${mode.label} " +
+                                "could not be saved: " +
+                                (error.message ?: "unknown error")
+                        mode != SmsProcessingMode.INSTANT && currentMode == mode ->
+                            "SMS processing is set to ${mode.label}, but pending-work cleanup failed: " +
+                                (error.message ?: "unknown error")
+                        else ->
+                            "SMS processing mode remains ${currentMode.label} because the change " +
+                                "could not be completed: " +
+                                (error.message ?: "unknown error")
+                    }
+                )
+                dailySyncPromptScheduler.reconcileSchedule()
+            } finally {
+                _state.value = _state.value.copy(
+                    automaticProcessingChangeRunning = false
+                )
+            }
+        }
+    }
+
+    fun setDailySyncSchedule(hour: Int, minute: Int) {
+        if (_state.value.automaticProcessingChangeRunning) return
+        val schedule = try {
+            DailySyncSchedule(hour = hour, minute = minute)
+        } catch (error: IllegalArgumentException) {
+            _state.value = _state.value.copy(
+                automaticProcessingError = error.message ?: "Invalid daily sync time."
+            )
+            return
+        }
+        _state.value = _state.value.copy(
+            automaticProcessingChangeRunning = true,
+            automaticProcessingError = null
+        )
+        viewModelScope.launch {
+            try {
+                automaticProcessingPreferences.setDailySchedule(schedule)
+                dailySyncPromptScheduler.reconcileSchedule()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    automaticProcessingError =
+                        "Daily prompt time could not be saved: " +
+                            (error.message ?: "unknown error")
+                )
+            } finally {
+                _state.value = _state.value.copy(
+                    automaticProcessingChangeRunning = false
+                )
+            }
+        }
+    }
+
     fun selectPrimaryCurrency(currency: String) {
         val normalized = currency.uppercase()
         if (normalized !in ProcessingConfigurationRepository.SUPPORTED) return
@@ -733,6 +841,7 @@ class SettingsViewModel @Inject constructor(
             appNotificationsEnabled = health.appNotificationsEnabled,
             progressNotificationChannelEnabled =
                 health.progressNotificationChannelEnabled,
+            dailyPromptChannelEnabled = health.dailyPromptChannelEnabled,
             notificationPermissionGranted = health.progressNotificationsHealthy
         )
         setupImportStore.reconcilePermission(smsPermissionGranted)
@@ -788,6 +897,7 @@ class SettingsViewModel @Inject constructor(
                             smsWorkController.discardPendingAutomaticWork()
                         }
                 }
+                dailySyncPromptScheduler.reconcileSchedule()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -862,6 +972,7 @@ class SettingsViewModel @Inject constructor(
                     android.content.Intent(context, OnboardingService::class.java)
                 )
                 smsWorkController.cancelPending()
+                dailySyncPromptScheduler.cancel()
 
                 maintenance = slmRuntime.tryAcquireMaintenance(
                     owner = SlmRuntimeOwner.SETTINGS_MANUAL,
@@ -876,6 +987,7 @@ class SettingsViewModel @Inject constructor(
                 // Close the WorkManager admission race a second time while the
                 // native and app-flow gates are both held.
                 smsWorkController.cancelPending()
+                dailySyncPromptScheduler.cancel()
                 withContext(ioDispatcher) {
                     val retainedModelPrepared = SlmTier.ALL_TIERS.any { tier ->
                         isPublishedModelArtifact(

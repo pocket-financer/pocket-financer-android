@@ -9,6 +9,7 @@ import com.pocketfinancer.hardware.isPublishedModelArtifact
 import com.pocketfinancer.inference.SlmModelStorage
 import com.pocketfinancer.pipeline.SmsWorkController
 import com.pocketfinancer.setup.SetupImportStore
+import com.pocketfinancer.ui.home.DailySyncPromptScheduler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,7 +37,8 @@ class LocalFinancialEraseRecovery internal constructor(
     private val processingConfigurationRepository: ProcessingConfigurationRepository,
     private val modelStorage: SlmModelStorage,
     private val smsWorkController: SmsWorkController,
-    private val cancelFinancialNotifications: () -> Unit
+    private val cancelFinancialNotifications: () -> Unit,
+    private val cancelDailySyncPrompt: () -> Unit = {}
 ) {
     @Inject
     constructor(
@@ -45,7 +47,8 @@ class LocalFinancialEraseRecovery internal constructor(
         transactionRepository: TransactionRepository,
         processingConfigurationRepository: ProcessingConfigurationRepository,
         modelStorage: SlmModelStorage,
-        smsWorkController: SmsWorkController
+        smsWorkController: SmsWorkController,
+        dailySyncPromptScheduler: DailySyncPromptScheduler
     ) : this(
         setupImportStore = setupImportStore,
         transactionRepository = transactionRepository,
@@ -54,7 +57,8 @@ class LocalFinancialEraseRecovery internal constructor(
         smsWorkController = smsWorkController,
         cancelFinancialNotifications = {
             NotificationManagerCompat.from(context).cancelAll()
-        }
+        },
+        cancelDailySyncPrompt = dailySyncPromptScheduler::cancel
     )
 
     fun isRecoveryPending(): Boolean =
@@ -68,6 +72,7 @@ class LocalFinancialEraseRecovery internal constructor(
         val admissionPause = smsWorkController.pauseAdmissions()
         try {
             admissionPause.cancelPending()
+            cancelDailySyncPrompt()
             val retainedModelPrepared = SlmTier.ALL_TIERS.any { tier ->
                 isPublishedModelArtifact(modelStorage.modelFile(tier.modelFile))
             }

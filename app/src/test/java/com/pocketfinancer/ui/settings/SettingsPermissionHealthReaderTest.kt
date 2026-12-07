@@ -68,5 +68,25 @@ class SettingsPermissionHealthReaderTest {
 
         assertTrue(health.progressNotificationChannelEnabled)
         assertTrue(health.progressNotificationsHealthy)
+        assertTrue(health.dailyPromptChannelEnabled)
+        assertTrue(health.dailyPromptNotificationsHealthy)
+    }
+
+    @Test
+    fun `disabled daily prompt channel marks only daily prompt health unhealthy`() {
+        val health = resolveSettingsPermissionHealth(
+            sdkInt = Build.VERSION_CODES.O,
+            readSmsPermissionGranted = true,
+            receiveSmsPermissionGranted = true,
+            postNotificationsPermissionGranted = true,
+            appNotificationsEnabled = true,
+            progressChannelImportance = NotificationManager.IMPORTANCE_LOW,
+            dailyPromptChannelImportance = NotificationManager.IMPORTANCE_NONE
+        )
+
+        assertTrue(health.progressNotificationChannelEnabled)
+        assertTrue(health.progressNotificationsHealthy)
+        assertFalse(health.dailyPromptChannelEnabled)
+        assertFalse(health.dailyPromptNotificationsHealthy)
     }
 }

@@ -19,6 +19,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.pocketfinancer.hardware.DeviceCapabilities
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.inference.SlmRuntimePhase
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import com.pocketfinancer.ui.onboarding.CalmIntroduction
 import com.pocketfinancer.ui.onboarding.PrimaryCurrencyStep
 import com.pocketfinancer.ui.onboarding.SmsPermissionStep
@@ -106,6 +107,7 @@ class SettingsScreenComposeUiTest {
     @Test
     fun settingsSixGroups_liveAppearance_currencyConfirm_permissions_eraseBoundary_and_diagnosticsWork() {
         var appearance by mutableStateOf(AppearanceMode.AUTO)
+        var smsMode by mutableStateOf(SmsProcessingMode.MANUAL)
         var selectedCurrency by mutableStateOf("USD")
         var confirmedCurrency by mutableStateOf("INR")
         var advancedExpanded by mutableStateOf(false)
@@ -141,6 +143,7 @@ class SettingsScreenComposeUiTest {
                 primaryCurrency = selectedCurrency,
                 confirmedPrimaryCurrency = confirmedCurrency,
                 appearanceMode = appearance,
+                smsProcessingMode = smsMode,
                 readSmsPermissionGranted = true,
                 receiveSmsPermissionGranted = true,
                 notificationPermissionRequired = true,
@@ -160,7 +163,8 @@ class SettingsScreenComposeUiTest {
                         confirmClicked = true
                         confirmedCurrency = selectedCurrency
                     },
-                    onAppearanceModeSelected = { appearance = it }
+                    onAppearanceModeSelected = { appearance = it },
+                    onSmsProcessingModeSelected = { smsMode = it }
                 )
             }
         }
@@ -182,8 +186,15 @@ class SettingsScreenComposeUiTest {
         composeRule.onNodeWithTag("settings-appearance-light").performClick()
         assertEquals(AppearanceMode.LIGHT, appearance)
 
-        // SMS & Permissions group shows exact 3 rows + inline notification recovery
+        // SMS & Permissions group shows 3-mode control, daily time chip on Daily, and permission rows
         composeRule.onNodeWithText("SMS & PERMISSIONS").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-sms-mode-control").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-daily-time-chip").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings-sms-mode-daily_prompt").performScrollTo().performClick()
+        assertEquals(SmsProcessingMode.DAILY_PROMPT, smsMode)
+        composeRule.onNodeWithTag("settings-daily-time-chip").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-sms-mode-manual").performScrollTo().performClick()
+        assertEquals(SmsProcessingMode.MANUAL, smsMode)
         composeRule.onNodeWithText("Read messages").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Receive new alerts").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Background progress notifications").performScrollTo().assertIsDisplayed()

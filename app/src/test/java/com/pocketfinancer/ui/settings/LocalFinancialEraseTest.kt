@@ -125,7 +125,8 @@ class LocalFinancialEraseTest {
             processingConfigurationRepository = processingConfiguration,
             modelStorage = storage,
             smsWorkController = workController,
-            cancelFinancialNotifications = { actions += "cancel notifications" }
+            cancelFinancialNotifications = { actions += "cancel notifications" },
+            cancelDailySyncPrompt = { actions += "cancel daily sync" }
         )
 
         val result = recovery.recoverIfNeeded()
@@ -135,6 +136,7 @@ class LocalFinancialEraseTest {
         assertEquals(
             listOf(
                 "cancel work",
+                "cancel daily sync",
                 "clear database",
                 "clear processing config",
                 "cancel notifications",

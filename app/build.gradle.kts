@@ -170,6 +170,7 @@ dependencies {
     // Activity
     implementation(libs.activity.compose)
     implementation(libs.core.ktx)
+    implementation(libs.androidx.work.runtime)
 
     // Hilt
     implementation(libs.hilt.android)

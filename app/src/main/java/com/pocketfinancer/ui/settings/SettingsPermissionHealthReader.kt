@@ -18,12 +18,18 @@ data class SettingsPermissionHealthSnapshot(
     val notificationPermissionRequired: Boolean,
     val notificationRuntimePermissionGranted: Boolean,
     val appNotificationsEnabled: Boolean,
-    val progressNotificationChannelEnabled: Boolean
+    val progressNotificationChannelEnabled: Boolean,
+    val dailyPromptChannelEnabled: Boolean = true
 ) {
     val progressNotificationsHealthy: Boolean
         get() = notificationRuntimePermissionGranted &&
             appNotificationsEnabled &&
             progressNotificationChannelEnabled
+
+    val dailyPromptNotificationsHealthy: Boolean
+        get() = notificationRuntimePermissionGranted &&
+            appNotificationsEnabled &&
+            dailyPromptChannelEnabled
 }
 
 internal fun resolveSettingsPermissionHealth(
@@ -32,12 +38,16 @@ internal fun resolveSettingsPermissionHealth(
     receiveSmsPermissionGranted: Boolean,
     postNotificationsPermissionGranted: Boolean,
     appNotificationsEnabled: Boolean,
-    progressChannelImportance: Int?
+    progressChannelImportance: Int?,
+    dailyPromptChannelImportance: Int? = null
 ): SettingsPermissionHealthSnapshot {
     val notificationPermissionRequired = sdkInt >= Build.VERSION_CODES.TIRAMISU
-    val channelEnabled = sdkInt < Build.VERSION_CODES.O ||
+    val progressChannelEnabled = sdkInt < Build.VERSION_CODES.O ||
         progressChannelImportance == null ||
         progressChannelImportance != NotificationManager.IMPORTANCE_NONE
+    val dailyPromptChannelEnabled = sdkInt < Build.VERSION_CODES.O ||
+        dailyPromptChannelImportance == null ||
+        dailyPromptChannelImportance != NotificationManager.IMPORTANCE_NONE
     return SettingsPermissionHealthSnapshot(
         readSmsPermissionGranted = readSmsPermissionGranted,
         receiveSmsPermissionGranted = receiveSmsPermissionGranted,
@@ -45,7 +55,8 @@ internal fun resolveSettingsPermissionHealth(
         notificationRuntimePermissionGranted =
             !notificationPermissionRequired || postNotificationsPermissionGranted,
         appNotificationsEnabled = appNotificationsEnabled,
-        progressNotificationChannelEnabled = channelEnabled
+        progressNotificationChannelEnabled = progressChannelEnabled,
+        dailyPromptChannelEnabled = dailyPromptChannelEnabled
     )
 }
 
@@ -68,6 +79,13 @@ class SettingsPermissionHealthReader @Inject constructor(
         } else {
             null
         }
+        val dailyPromptChannelImportance = if (sdkInt >= Build.VERSION_CODES.O) {
+            notificationManager
+                ?.getNotificationChannel(SmsNotificationHelper.DAILY_PROMPT_CHANNEL_ID)
+                ?.importance
+        } else {
+            null
+        }
         return resolveSettingsPermissionHealth(
             sdkInt = sdkInt,
             readSmsPermissionGranted = hasPermission(Manifest.permission.READ_SMS),
@@ -77,7 +95,8 @@ class SettingsPermissionHealthReader @Inject constructor(
             appNotificationsEnabled = runCatching {
                 NotificationManagerCompat.from(context).areNotificationsEnabled()
             }.getOrDefault(false),
-            progressChannelImportance = channelImportance
+            progressChannelImportance = channelImportance,
+            dailyPromptChannelImportance = dailyPromptChannelImportance
         )
     }
 
