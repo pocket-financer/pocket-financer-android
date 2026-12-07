@@ -31,7 +31,7 @@ class DailySyncTimeChangeReceiver : BroadcastReceiver() {
                 context.applicationContext,
                 DailySyncTimeChangeReceiverEntryPoint::class.java
             )
-            entryPoint.dailySyncPromptScheduler().reconcileSchedule()
+            entryPoint.dailySyncPromptScheduler().reconcileSchedule(forceReplace = true)
         } catch (error: Exception) {
             Log.e(TAG, "Could not reconcile daily sync schedule after clock/timezone change", error)
         }

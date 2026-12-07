@@ -126,7 +126,8 @@ class LocalFinancialEraseTest {
             modelStorage = storage,
             smsWorkController = workController,
             cancelFinancialNotifications = { actions += "cancel notifications" },
-            cancelDailySyncPrompt = { actions += "cancel daily sync" }
+            cancelDailySyncPrompt = { actions += "cancel daily sync" },
+            resetAutomaticProcessing = { actions += "reset automatic processing" }
         )
 
         val result = recovery.recoverIfNeeded()
@@ -139,6 +140,7 @@ class LocalFinancialEraseTest {
                 "cancel daily sync",
                 "clear database",
                 "clear processing config",
+                "reset automatic processing",
                 "cancel notifications",
                 "release admission"
             ),

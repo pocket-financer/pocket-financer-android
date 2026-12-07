@@ -146,6 +146,9 @@ class HomeMultiCurrencyAndBannerTest {
             every { dismissalStore.dismissedTierIds } returns MutableStateFlow(emptySet())
 
             val automaticPreferences = mockk<AutomaticProcessingPreferences>()
+            every { automaticPreferences.mode } returns MutableStateFlow(
+                com.pocketfinancer.pipeline.SmsProcessingMode.INSTANT
+            )
             every { automaticPreferences.enabled } returns MutableStateFlow(true)
 
             val activityStore = mockk<AutomaticSmsProcessingActivityStore>()

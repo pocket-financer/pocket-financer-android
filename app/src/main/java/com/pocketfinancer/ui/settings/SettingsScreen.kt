@@ -43,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberTimePickerState
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -134,9 +136,12 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         onSmsProcessingModeSelected = { mode ->
             viewModel.setSmsProcessingMode(mode)
             if (
-                mode == SmsProcessingMode.DAILY_PROMPT &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                !state.notificationRuntimePermissionGranted
+                shouldRequestNotificationPermissionForMode(
+                    mode = mode,
+                    sdkInt = Build.VERSION.SDK_INT,
+                    notificationRuntimePermissionGranted =
+                        state.notificationRuntimePermissionGranted
+                )
             ) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -582,9 +587,21 @@ private fun SmsAndPermissionsGroup(
 ) {
     val colors = PocketFinancerTheme.colors
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showTimePickerDialog by rememberSaveable { mutableStateOf(false) }
-    val is24Hour = remember(context) {
-        runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false)
+    var is24Hour by remember(context) {
+        mutableStateOf(runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                is24Hour = runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
     val formattedScheduleTime = remember(state.dailySyncSchedule, is24Hour) {
         formatDailySyncScheduleTime(state.dailySyncSchedule, is24Hour)
@@ -809,10 +826,30 @@ private fun SmsAndPermissionsGroup(
     }
 
     if (showTimePickerDialog) {
+        val screenHeightDp = LocalConfiguration.current.screenHeightDp
+        var useCompactInput by rememberSaveable(showTimePickerDialog, screenHeightDp) {
+            mutableStateOf(shouldDefaultToCompactTimeInput(screenHeightDp))
+        }
         val timePickerState = rememberTimePickerState(
             initialHour = state.dailySyncSchedule.hour,
             initialMinute = state.dailySyncSchedule.minute,
             is24Hour = is24Hour
+        )
+        val timePickerColors = TimePickerDefaults.colors(
+            clockDialColor = colors.surfaceRecessed,
+            selectorColor = colors.vermilion,
+            containerColor = colors.surface,
+            periodSelectorBorderColor = colors.rule,
+            clockDialSelectedContentColor = Color(0xFFFAF8F4),
+            clockDialUnselectedContentColor = colors.inkPrimary,
+            periodSelectorSelectedContainerColor = colors.vermilion.copy(alpha = 0.14f),
+            periodSelectorUnselectedContainerColor = colors.surfaceRecessed,
+            periodSelectorSelectedContentColor = colors.vermilion,
+            periodSelectorUnselectedContentColor = colors.inkMuted,
+            timeSelectorSelectedContainerColor = colors.vermilion.copy(alpha = 0.14f),
+            timeSelectorUnselectedContainerColor = colors.surfaceRecessed,
+            timeSelectorSelectedContentColor = colors.vermilion,
+            timeSelectorUnselectedContentColor = colors.inkPrimary
         )
         AlertDialog(
             onDismissRequest = { showTimePickerDialog = false },
@@ -821,35 +858,45 @@ private fun SmsAndPermissionsGroup(
             textContentColor = colors.inkPrimary,
             modifier = Modifier.testTag("settings-daily-time-dialog"),
             title = {
-                Text(
-                    text = "Daily prompt time",
-                    style = AppTypography.titleSmallBold
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Daily prompt time",
+                        style = AppTypography.titleSmallBold
+                    )
+                    TextButton(
+                        onClick = { useCompactInput = !useCompactInput },
+                        modifier = Modifier.testTag("settings-daily-time-mode-toggle")
+                    ) {
+                        Text(
+                            text = if (useCompactInput) "Clock" else "Keyboard",
+                            color = colors.inkMuted,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             },
             text = {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    TimePicker(
-                        state = timePickerState,
-                        colors = TimePickerDefaults.colors(
-                            clockDialColor = colors.surfaceRecessed,
-                            selectorColor = colors.vermilion,
-                            containerColor = colors.surface,
-                            periodSelectorBorderColor = colors.rule,
-                            clockDialSelectedContentColor = Color(0xFFFAF8F4),
-                            clockDialUnselectedContentColor = colors.inkPrimary,
-                            periodSelectorSelectedContainerColor = colors.vermilion.copy(alpha = 0.14f),
-                            periodSelectorUnselectedContainerColor = colors.surfaceRecessed,
-                            periodSelectorSelectedContentColor = colors.vermilion,
-                            periodSelectorUnselectedContentColor = colors.inkMuted,
-                            timeSelectorSelectedContainerColor = colors.vermilion.copy(alpha = 0.14f),
-                            timeSelectorUnselectedContainerColor = colors.surfaceRecessed,
-                            timeSelectorSelectedContentColor = colors.vermilion,
-                            timeSelectorUnselectedContentColor = colors.inkPrimary
+                    if (useCompactInput) {
+                        TimeInput(
+                            state = timePickerState,
+                            colors = timePickerColors
                         )
-                    )
+                    } else {
+                        TimePicker(
+                            state = timePickerState,
+                            colors = timePickerColors
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -882,6 +929,18 @@ private fun SmsAndPermissionsGroup(
         )
     }
 }
+
+internal fun shouldRequestNotificationPermissionForMode(
+    mode: SmsProcessingMode,
+    sdkInt: Int,
+    notificationRuntimePermissionGranted: Boolean
+): Boolean =
+    (mode == SmsProcessingMode.DAILY_PROMPT || mode == SmsProcessingMode.INSTANT) &&
+        sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+        !notificationRuntimePermissionGranted
+
+internal fun shouldDefaultToCompactTimeInput(screenHeightDp: Int): Boolean =
+    screenHeightDp < 600
 
 @Composable
 internal fun SmsProcessingModeSegmentedControl(

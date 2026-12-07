@@ -504,6 +504,22 @@ class SmsParserWorkerPolicyTest {
             }
         }
 
+    @Test
+    fun `non-transactional and rejected skipped SMS stay silent while retained reviews notify`() {
+        assertEquals(
+            SkippedCandidateNotificationAction.CANCEL_SILENTLY,
+            skippedCandidateNotificationAction(PipelineService.SkipReason.NOT_TRANSACTION)
+        )
+        assertEquals(
+            SkippedCandidateNotificationAction.CANCEL_SILENTLY,
+            skippedCandidateNotificationAction(PipelineService.SkipReason.EXTRACTION_REJECTED)
+        )
+        assertEquals(
+            SkippedCandidateNotificationAction.SHOW_RETAINED_FOR_REVIEW,
+            skippedCandidateNotificationAction(PipelineService.SkipReason.RETAINED_FOR_REVIEW)
+        )
+    }
+
     private fun queuedCandidate(
         origin: SmsCandidateOrigin
     ): QueuedSmsCandidate = QueuedSmsCandidate(

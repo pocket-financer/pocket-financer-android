@@ -7,6 +7,7 @@ import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.hardware.isPublishedModelArtifact
 import com.pocketfinancer.inference.SlmModelStorage
+import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.SmsWorkController
 import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.ui.home.DailySyncPromptScheduler
@@ -38,7 +39,8 @@ class LocalFinancialEraseRecovery internal constructor(
     private val modelStorage: SlmModelStorage,
     private val smsWorkController: SmsWorkController,
     private val cancelFinancialNotifications: () -> Unit,
-    private val cancelDailySyncPrompt: () -> Unit = {}
+    private val cancelDailySyncPrompt: () -> Unit = {},
+    private val resetAutomaticProcessing: suspend () -> Unit = {}
 ) {
     @Inject
     constructor(
@@ -48,7 +50,8 @@ class LocalFinancialEraseRecovery internal constructor(
         processingConfigurationRepository: ProcessingConfigurationRepository,
         modelStorage: SlmModelStorage,
         smsWorkController: SmsWorkController,
-        dailySyncPromptScheduler: DailySyncPromptScheduler
+        dailySyncPromptScheduler: DailySyncPromptScheduler,
+        automaticProcessingPreferences: AutomaticProcessingPreferences
     ) : this(
         setupImportStore = setupImportStore,
         transactionRepository = transactionRepository,
@@ -58,7 +61,8 @@ class LocalFinancialEraseRecovery internal constructor(
         cancelFinancialNotifications = {
             NotificationManagerCompat.from(context).cancelAll()
         },
-        cancelDailySyncPrompt = dailySyncPromptScheduler::cancel
+        cancelDailySyncPrompt = dailySyncPromptScheduler::cancel,
+        resetAutomaticProcessing = automaticProcessingPreferences::resetToDefaults
     )
 
     fun isRecoveryPending(): Boolean =
@@ -87,6 +91,7 @@ class LocalFinancialEraseRecovery internal constructor(
                     clearEncryptedData = {
                         transactionRepository.clearDatabase()
                         processingConfigurationRepository.clear()
+                        resetAutomaticProcessing()
                     },
                     cancelFinancialNotifications = cancelFinancialNotifications,
                     resetInMemoryState = {},

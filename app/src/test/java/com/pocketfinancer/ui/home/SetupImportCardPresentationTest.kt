@@ -2,6 +2,7 @@ package com.pocketfinancer.ui.home
 
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.pipeline.PipelineService
+import com.pocketfinancer.pipeline.SmsProcessingMode
 import com.pocketfinancer.setup.FakeSharedPreferences
 import com.pocketfinancer.setup.SetupActionableError
 import com.pocketfinancer.setup.SetupEmptyReason
@@ -564,6 +565,38 @@ class SetupImportCardPresentationTest {
                 setupStatus = SetupImportStatus.READY_NO_HISTORY,
                 automaticProcessingEnabled = false
             ).contains("will not process new alerts automatically")
+        )
+    }
+
+    @Test
+    fun `daily mode displays daily prompt copy instead of automatic processing off`() {
+        val dailyCard = setupImportCardModel(
+            state = readyNoHistory(SetupEmptyReason.EMPTY_INBOX),
+            smsProcessingMode = SmsProcessingMode.DAILY_PROMPT
+        )
+        assertEquals("READY · DAILY SYNC PROMPT ON", dailyCard.eyebrow)
+        assertFalse(dailyCard.eyebrow.contains("AUTOMATIC SMS PROCESSING OFF"))
+        assertTrue(dailyCard.body.contains("daily sync time"))
+
+        val dailyEmptyMessage = selectedPeriodEmptyMessage(
+            selectedPeriod = "Day",
+            totalTransactionCount = 0,
+            setupStatus = SetupImportStatus.READY_NO_HISTORY,
+            smsProcessingMode = SmsProcessingMode.DAILY_PROMPT
+        )
+        assertTrue(dailyEmptyMessage.contains("prompt you daily"))
+        assertFalse(dailyEmptyMessage.contains("will not process new alerts automatically"))
+    }
+
+    @Test
+    fun `home sync tap starts sync directly in one tap when idle and inspects when active`() {
+        assertEquals(
+            HomeSyncTapAction.START_SYNC,
+            resolveHomeSyncTapAction(hasActiveLiveSummary = false)
+        )
+        assertEquals(
+            HomeSyncTapAction.INSPECT_LIVE_ENGINE,
+            resolveHomeSyncTapAction(hasActiveLiveSummary = true)
         )
     }
 

@@ -17,6 +17,10 @@ import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingOwner
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingStage
+import com.pocketfinancer.setup.SetupImportState
+import com.pocketfinancer.setup.SetupImportStatus
+import com.pocketfinancer.setup.SetupImportStore
+import com.pocketfinancer.sms.SmsRepository
 import com.pocketfinancer.ui.home.HomeSyncManager
 import com.pocketfinancer.ui.home.HomeSyncState
 import com.pocketfinancer.ui.home.SyncSmsItem
@@ -26,6 +30,7 @@ import com.pocketfinancer.ui.onboarding.OnboardingSyncManager
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -513,6 +518,71 @@ class TransactionsViewModelTest {
             smsReviewRepository = reviewRepo
         )
     }
+
+    @Test
+    fun `triggerRecentSync enforces setup readiness erase lock and sms permissions`() =
+        runTest(testDispatcher) {
+            val syncManager = mockk<HomeSyncManager>(relaxed = true)
+            every { syncManager.syncState } returns MutableStateFlow(HomeSyncState())
+            every { syncManager.manualOperationReservation } returns MutableStateFlow(null)
+            every {
+                syncManager.withSmsOperationStartBoundary<String?>(any())
+            } answers {
+                firstArg<() -> String?>().invoke()
+            }
+            every { syncManager.tryReserveServiceStart() } returns "run-1"
+
+            val onboardingSyncManager = mockk<OnboardingSyncManager>(relaxed = true)
+            every { onboardingSyncManager.syncState } returns MutableStateFlow(
+                OnboardingSyncManager.OnboardingSyncState()
+            )
+            val automaticStore = mockk<AutomaticSmsProcessingActivityStore>(relaxed = true)
+            every { automaticStore.activity } returns MutableStateFlow(null)
+            val reviewRepo = mockk<SmsReviewRepository>()
+            every { reviewRepo.observeActiveOperations() } returns MutableStateFlow(emptyList())
+            every { reviewRepo.observeOpenInboxItems() } returns MutableStateFlow(emptyList())
+            val txRepo = mockk<TransactionRepository>()
+            every { txRepo.getAllByDateDesc() } returns MutableStateFlow(emptyList())
+            val accountRepo = mockk<AccountRepository>()
+            every { accountRepo.getAll() } returns MutableStateFlow(emptyList())
+
+            val setupState = MutableStateFlow(SetupImportState(status = SetupImportStatus.NOT_STARTED))
+            val setupStore = mockk<SetupImportStore>(relaxed = true)
+            every { setupStore.state } returns setupState
+            every { setupStore.isLocalFinancialErasePending() } returns false
+            val smsRepo = mockk<SmsRepository>()
+            every { smsRepo.hasPermissions() } returns true
+
+            val viewModel = TransactionsViewModel(
+                context = mockk<Context>(relaxed = true),
+                transactionRepository = txRepo,
+                accountRepository = accountRepo,
+                syncManager = syncManager,
+                onboardingSyncManager = onboardingSyncManager,
+                automaticSmsProcessingActivityStore = automaticStore,
+                appFlowCoordinator = SlmAppFlowCoordinator(),
+                smsReviewRepository = reviewRepo,
+                setupImportStore = setupStore,
+                smsRepository = smsRepo
+            )
+
+            // Blocked when setup is NOT_STARTED
+            viewModel.triggerRecentSync()
+            verify(exactly = 0) { syncManager.tryReserveServiceStart() }
+
+            // Blocked when erase is pending even if status is READY
+            setupState.value = SetupImportState(status = SetupImportStatus.READY)
+            every { setupStore.isLocalFinancialErasePending() } returns true
+            viewModel.triggerRecentSync()
+            verify(exactly = 0) { syncManager.tryReserveServiceStart() }
+
+            // Blocked when SMS permissions revoked, and reconciles permission state
+            every { setupStore.isLocalFinancialErasePending() } returns false
+            every { smsRepo.hasPermissions() } returns false
+            viewModel.triggerRecentSync()
+            verify(exactly = 0) { syncManager.tryReserveServiceStart() }
+            verify(exactly = 1) { setupStore.reconcilePermission(granted = false) }
+        }
 
     private fun operation(id: String, sourceId: String) = SmsProcessingOperationEntity(
         id = id,
