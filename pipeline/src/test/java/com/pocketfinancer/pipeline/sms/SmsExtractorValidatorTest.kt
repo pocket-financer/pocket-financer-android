@@ -209,7 +209,7 @@ class SmsExtractorValidatorTest {
         assertEquals(UnicodeScalarSpan(39, 45, "XX1234"), emojiResult.account.evidence)
         assertEquals(UnicodeScalarSpan(49, 53, "Café"), emojiResult.counterparty?.evidence)
 
-        // Overlapping scan and malformed/case-sensitive checks via UnicodeScalarSpans.resolve
+        // Overlapping scan, flexible casefold, and malformed checks via UnicodeScalarSpans.resolve
         assertEquals(
             UnicodeScalarSpan(3, 5, "aa"),
             UnicodeScalarSpans.resolve("💳aaaa", 3, 4, "aa", strictCoordinates = false)
@@ -218,8 +218,13 @@ class SmsExtractorValidatorTest {
             UnicodeScalarSpan(1, 3, "aa"),
             UnicodeScalarSpans.resolve("💳aaaa", -1, -1, "aa", strictCoordinates = false)
         )
-        assertNull(UnicodeScalarSpans.resolve("INR 100", 0, 7, "inr 100", strictCoordinates = false))
+        assertEquals(
+            UnicodeScalarSpan(0, 7, "INR 100"),
+            UnicodeScalarSpans.resolve("INR 100", 0, 7, "inr 100", strictCoordinates = false)
+        )
+        assertNull(UnicodeScalarSpans.resolve("INR 100", 0, 7, "inr 100", strictCoordinates = true))
         assertNull(UnicodeScalarSpans.resolve("INR 100", 0, 0, "", strictCoordinates = false))
+        assertNull(UnicodeScalarSpans.resolve("INR 100", 0, 0, "   \n\t ", strictCoordinates = false))
         assertNull(UnicodeScalarSpans.resolve("A\uD800B", 0, 1, "A", strictCoordinates = false))
         assertNull(UnicodeScalarSpans.resolve("AB", 0, 1, "\uD800", strictCoordinates = false))
     }
@@ -599,6 +604,241 @@ class SmsExtractorValidatorTest {
             enabledProfiles = listOf("core-en", "india")
         )
         assertEquals("debit", normalized.direction)
+    }
+
+    @Test fun `flexible whitespace and casefold span resolution preserves verbatim slice and strict mode rejects`() {
+        val source = "💳 Alert:  INR\n  1,250.00\twas   DEBITED\nfrom   A/c   *4321   at   Cafe\n  Mart."
+        val raw =
+            """{"decision":"posted","amount":{"value":"1250.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":0,"text":"inr 1,250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":0,"end_scalar":0,"text":"  was debited  "}},"account":{"reference":"*4321","evidence":{"start_scalar":0,"end_scalar":0,"text":"a/c *4321"}},"counterparty":{"value":"Cafe Mart","evidence":{"start_scalar":0,"end_scalar":0,"text":"cafe mart"}}}"""
+        val posted = assertIs<SmsExtractorResult.Posted>(
+            SmsExtractorValidator.validate(raw, source, strictSpanCoordinates = false)
+        )
+        val normalized = SmsExtractorNormalizer.normalize(
+            posted,
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals("INR\n  1,250.00", normalized.amountEvidence.text)
+        assertEquals(
+            "INR\n  1,250.00",
+            UnicodeScalarSpans.slice(source, normalized.amountEvidence.start, normalized.amountEvidence.end)
+        )
+        assertEquals("was   DEBITED", normalized.directionEvidence.text)
+        assertEquals("A/c   *4321", normalized.accountEvidence.text)
+        assertEquals("Cafe\n  Mart", normalized.counterpartyEvidence?.text)
+        assertEquals("cafe mart", normalized.counterparty)
+
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(raw, source, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+
+        val amountStart = normalized.amountEvidence.start
+        val amountEnd = normalized.amountEvidence.end
+        val dirStart = normalized.directionEvidence.start
+        val dirEnd = normalized.directionEvidence.end
+        val acctStart = normalized.accountEvidence.start
+        val acctEnd = normalized.accountEvidence.end
+        val strictCaseMismatch =
+            """{"decision":"posted","amount":{"value":"1250.00","currency":"INR","evidence":{"start_scalar":$amountStart,"end_scalar":$amountEnd,"text":"inr\n  1,250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":$dirStart,"end_scalar":$dirEnd,"text":"was   DEBITED"}},"account":{"reference":"*4321","evidence":{"start_scalar":$acctStart,"end_scalar":$acctEnd,"text":"A/c   *4321"}},"counterparty":null}"""
+        assertEquals(
+            "extractor_evidence_mismatch",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(strictCaseMismatch, source, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+
+        // Multi-occurrence flexible tie-breaking by start_scalar and negative start_scalar.
+        val multiSrc = "Paid  to   ACME\nMART; ref  acme  mart."
+        assertEquals(
+            UnicodeScalarSpan(27, 37, "acme  mart"),
+            UnicodeScalarSpans.resolve(multiSrc, 25, 35, "acme mart", strictCoordinates = false)
+        )
+        assertEquals(
+            UnicodeScalarSpan(11, 20, "ACME\nMART"),
+            UnicodeScalarSpans.resolve(multiSrc, -1, -1, "acme mart", strictCoordinates = false)
+        )
+
+        // Casefold expansion (ß -> ss) matches whole scalar and refuses mid-scalar split.
+        val ssSrc = "Straße 10"
+        assertEquals(
+            UnicodeScalarSpan(0, 6, "Straße"),
+            UnicodeScalarSpans.resolve(ssSrc, 0, 0, "strasse", strictCoordinates = false)
+        )
+        assertNull(UnicodeScalarSpans.resolve(ssSrc, 0, 0, "se 10", strictCoordinates = false))
+        assertNull(UnicodeScalarSpans.resolve(ssSrc, 0, 0, "stras", strictCoordinates = false))
+    }
+
+    @Test fun `account grounding reconciliation in non-strict vs strict mode`() {
+        val source = "Rs.500.00 debited from SYNTH Bank A/C *4321 on 28/11/26."
+
+        // Case 1: account.evidence.text omits digits ("SYNTH Bank A/C") while reference has "*4321".
+        val omitsDigits =
+            """{"decision":"posted","amount":{"value":"500.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"Rs.500.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"*4321","evidence":{"start_scalar":23,"end_scalar":37,"text":"SYNTH Bank A/C"}},"counterparty":null}"""
+        val res = SmsExtractorNormalizer.normalize(
+            assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(omitsDigits, source, strictSpanCoordinates = false)
+            ),
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals("4321", res.accountReference)
+        assertEquals(UnicodeScalarSpan(38, 43, "*4321"), res.accountEvidence)
+        assertEquals(
+            "extractor_account_reference_invalid",
+            assertFailsWith<SmsExtractorValidationException> {
+                val strictPosted = assertIs<SmsExtractorResult.Posted>(
+                    SmsExtractorValidator.validate(omitsDigits, source, strictSpanCoordinates = true)
+                )
+                SmsExtractorNormalizer.normalize(strictPosted, "INR", listOf("core-en", "india"))
+            }.reasonCode
+        )
+
+        // Case 2: account.evidence.text is empty "" while reference "*4321" grounds to source.
+        val emptyEv =
+            """{"decision":"posted","amount":{"value":"500.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"Rs.500.00"}},"direction":{"value":"debit","evidence":{"start_scalar":10,"end_scalar":17,"text":"debited"}},"account":{"reference":"*4321","evidence":{"start_scalar":0,"end_scalar":0,"text":""}},"counterparty":null}"""
+        val resEmpty = SmsExtractorNormalizer.normalize(
+            assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(emptyEv, source, strictSpanCoordinates = false)
+            ),
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals("4321", resEmpty.accountReference)
+        assertEquals(UnicodeScalarSpan(38, 43, "*4321"), resEmpty.accountEvidence)
+        assertEquals(
+            "extractor_evidence_out_of_bounds",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(emptyEv, source, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+
+        // Case 3: account.evidence.text is empty "" with VPA reference matching case-insensitively.
+        val vpaSrc = "INR 200.00 credited to VPA User.Name@SynthBank."
+        val vpaPayload =
+            """{"decision":"posted","amount":{"value":"200.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":10,"text":"INR 200.00"}},"direction":{"value":"credit","evidence":{"start_scalar":11,"end_scalar":19,"text":"credited"}},"account":{"reference":"user.name@synthbank","evidence":{"start_scalar":0,"end_scalar":0,"text":""}},"counterparty":null}"""
+        val resVpa = SmsExtractorNormalizer.normalize(
+            assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(vpaPayload, vpaSrc, strictSpanCoordinates = false)
+            ),
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals("user.name@synthbank", resVpa.accountReference)
+        assertEquals(UnicodeScalarSpan(27, 46, "User.Name@SynthBank"), resVpa.accountEvidence)
+
+        // Case 4: account.evidence.text has contradictory digits -> never overridden.
+        val contradictSrc = "INR 500.00 debited from XX1234 and XX9999."
+        val contradict =
+            """{"decision":"posted","amount":{"value":"500.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":10,"text":"INR 500.00"}},"direction":{"value":"debit","evidence":{"start_scalar":11,"end_scalar":18,"text":"debited"}},"account":{"reference":"XX9999","evidence":{"start_scalar":24,"end_scalar":30,"text":"XX1234"}},"counterparty":null}"""
+        assertEquals(
+            "extractor_account_reference_invalid",
+            assertFailsWith<SmsExtractorValidationException> {
+                val posted = assertIs<SmsExtractorResult.Posted>(
+                    SmsExtractorValidator.validate(contradict, contradictSrc, strictSpanCoordinates = false)
+                )
+                SmsExtractorNormalizer.normalize(posted, "INR", listOf("core-en", "india"))
+            }.reasonCode
+        )
+
+        // Case 5: collectGroundedFields also reconciles account span when another field fails.
+        val partialOmits =
+            """{"decision":"posted","amount":{"value":"500.00","currency":"INR","evidence":{"start_scalar":0,"end_scalar":9,"text":"Rs.500.00"}},"direction":{"value":"debit","evidence":{"start_scalar":18,"end_scalar":22,"text":"from"}},"account":{"reference":"*4321","evidence":{"start_scalar":23,"end_scalar":37,"text":"SYNTH Bank A/C"}},"counterparty":null}"""
+        val fields = SmsExtractorValidator.collectGroundedFields(
+            raw = partialOmits,
+            source = source,
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        val byField = fields.associateBy { it.field }
+        assertEquals("valid", byField.getValue("account").validationState)
+        assertEquals(UnicodeScalarSpan(38, 43, "*4321"), byField.getValue("account").sourceSpan)
+        assertEquals("\"4321\"", byField.getValue("account").normalizedValueJson)
+    }
+
+    @Test fun `counterparty grounding reconciliation in non-strict vs strict mode`() {
+        val source = "Sent Rs.250.00\nFrom SYNTH Bank A/C *4321\nTo ACME  CORP\nOn 28/11/26\nRef 998877"
+
+        // Case 1: counterparty.value non-empty while evidence.text has extra trailing context.
+        val trailing =
+            """{"decision":"posted","amount":{"value":"250.00","currency":"INR","evidence":{"start_scalar":5,"end_scalar":14,"text":"Rs.250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":0,"end_scalar":4,"text":"Sent"}},"account":{"reference":"*4321","evidence":{"start_scalar":35,"end_scalar":40,"text":"*4321"}},"counterparty":{"value":"acme corp","evidence":{"start_scalar":44,"end_scalar":70,"text":"ACME  CORP\nOn 28/11/26\nRef"}}}"""
+        val res = SmsExtractorNormalizer.normalize(
+            assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(trailing, source, strictSpanCoordinates = false)
+            ),
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals("acme corp", res.counterparty)
+        assertEquals(UnicodeScalarSpan(44, 54, "ACME  CORP"), res.counterpartyEvidence)
+        assertEquals(
+            "extractor_counterparty_invalid",
+            assertFailsWith<SmsExtractorValidationException> {
+                val strictPosted = assertIs<SmsExtractorResult.Posted>(
+                    SmsExtractorValidator.validate(trailing, source, strictSpanCoordinates = true)
+                )
+                SmsExtractorNormalizer.normalize(strictPosted, "INR", listOf("core-en", "india"))
+            }.reasonCode
+        )
+
+        // Case 2: counterparty.value is "" with non-empty evidence.text -> absent (null) in non-strict.
+        val emptyVal =
+            """{"decision":"posted","amount":{"value":"250.00","currency":"INR","evidence":{"start_scalar":5,"end_scalar":14,"text":"Rs.250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":0,"end_scalar":4,"text":"Sent"}},"account":{"reference":"*4321","evidence":{"start_scalar":35,"end_scalar":40,"text":"*4321"}},"counterparty":{"value":"","evidence":{"start_scalar":55,"end_scalar":66,"text":"On 28/11/26"}}}"""
+        val resAbsent = SmsExtractorNormalizer.normalize(
+            assertIs<SmsExtractorResult.Posted>(
+                SmsExtractorValidator.validate(emptyVal, source, strictSpanCoordinates = false)
+            ),
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertNull(resAbsent.counterparty)
+        assertNull(resAbsent.counterpartyEvidence)
+        assertEquals(
+            "extractor_counterparty_invalid",
+            assertFailsWith<SmsExtractorValidationException> {
+                SmsExtractorValidator.validate(emptyVal, source, strictSpanCoordinates = true)
+            }.reasonCode
+        )
+
+        // Case 3: counterparty.value does NOT match inside evidence.text -> rejected.
+        val mismatchCp =
+            """{"decision":"posted","amount":{"value":"250.00","currency":"INR","evidence":{"start_scalar":5,"end_scalar":14,"text":"Rs.250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":0,"end_scalar":4,"text":"Sent"}},"account":{"reference":"*4321","evidence":{"start_scalar":35,"end_scalar":40,"text":"*4321"}},"counterparty":{"value":"OTHER SHOP","evidence":{"start_scalar":44,"end_scalar":66,"text":"ACME  CORP\nOn 28/11/26"}}}"""
+        assertEquals(
+            "extractor_counterparty_invalid",
+            assertFailsWith<SmsExtractorValidationException> {
+                val posted = assertIs<SmsExtractorResult.Posted>(
+                    SmsExtractorValidator.validate(mismatchCp, source, strictSpanCoordinates = false)
+                )
+                SmsExtractorNormalizer.normalize(posted, "INR", listOf("core-en", "india"))
+            }.reasonCode
+        )
+
+        // Case 4: collectGroundedFields preserves tightened span and omits empty-value counterparty.
+        val partialTrailing =
+            """{"decision":"posted","amount":{"value":"250.00","currency":"INR","evidence":{"start_scalar":5,"end_scalar":14,"text":"Rs.250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":15,"end_scalar":19,"text":"From"}},"account":{"reference":"*4321","evidence":{"start_scalar":35,"end_scalar":40,"text":"*4321"}},"counterparty":{"value":"acme corp","evidence":{"start_scalar":44,"end_scalar":70,"text":"ACME  CORP\nOn 28/11/26\nRef"}}}"""
+        val fieldsTrailing = SmsExtractorValidator.collectGroundedFields(
+            raw = partialTrailing,
+            source = source,
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        ).associateBy { it.field }
+        assertEquals("valid", fieldsTrailing.getValue("counterparty").validationState)
+        assertEquals(
+            UnicodeScalarSpan(44, 54, "ACME  CORP"),
+            fieldsTrailing.getValue("counterparty").sourceSpan
+        )
+
+        val partialEmpty =
+            """{"decision":"posted","amount":{"value":"250.00","currency":"INR","evidence":{"start_scalar":5,"end_scalar":14,"text":"Rs.250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":15,"end_scalar":19,"text":"From"}},"account":{"reference":"*4321","evidence":{"start_scalar":35,"end_scalar":40,"text":"*4321"}},"counterparty":{"value":"","evidence":{"start_scalar":55,"end_scalar":66,"text":"On 28/11/26"}}}"""
+        val fieldsEmpty = SmsExtractorValidator.collectGroundedFields(
+            raw = partialEmpty,
+            source = source,
+            primaryCurrency = "INR",
+            enabledProfiles = listOf("core-en", "india")
+        )
+        assertEquals(setOf("amount", "direction", "account"), fieldsEmpty.map { it.field }.toSet())
     }
 
     private companion object {

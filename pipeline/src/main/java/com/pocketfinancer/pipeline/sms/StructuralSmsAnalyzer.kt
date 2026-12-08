@@ -1,6 +1,7 @@
 package com.pocketfinancer.pipeline.sms
 
 import com.pocketfinancer.data.repository.SmsProcessingStore
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,13 +21,13 @@ class StructuralSmsAnalyzer {
         "bank_account" to Regex(
             "\\b(?:a/?c|acct|account)\\s*(?:no\\.?\\s*)?" +
                 "(?:ending\\s*(?:in|with)?\\s*)?" +
-                "(?<identifier>(?:[xX*•-]{2,}\\s*)?\\d{3,8})\\b",
+                "(?<identifier>(?:[xX*•-]+\\s*)?\\d{3,8})\\b",
             RegexOption.IGNORE_CASE
         ),
         "card" to Regex(
             "\\b(?:credit\\s+|debit\\s+)?card\\s*" +
                 "(?:ending\\s*(?:in|with)?\\s*)?" +
-                "(?<identifier>(?:[xX*•-]{2,}\\s*)?\\d{3,8})\\b",
+                "(?<identifier>(?:[xX*•-]+\\s*)?\\d{3,8})\\b",
             RegexOption.IGNORE_CASE
         ),
         "vpa" to Regex(
@@ -34,10 +35,19 @@ class StructuralSmsAnalyzer {
             RegexOption.IGNORE_CASE
         )
     )
+    private val counterpartyToken = "[A-Z0-9](?:[A-Z0-9&._@*/-]*[A-Z0-9&_@*/-])?"
     private val counterparty = Regex(
-        "\\b(?:at|to|from|by)\\s+(?<name>[A-Z0-9]" +
-            "(?:[A-Z0-9&._@/-]*[A-Z0-9&_@/-])?" +
-            "(?:\\s+[A-Z0-9](?:[A-Z0-9&._@/-]*[A-Z0-9&_@/-])?){0,4})",
+        "\\b(?:at|to|from|by)\\s+(?<name>$counterpartyToken" +
+            "(?:\\s+(?!(?:at|to|from|by)\\s)$counterpartyToken){0,4})",
+        RegexOption.IGNORE_CASE
+    )
+    private val counterpartyStopMarker = Regex(
+        "(?:\\s|^)(?:" +
+            "on\\s+(?:\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{2,4})?|\\d{4}-\\d{2}-\\d{2}|" +
+            "\\d{1,2}[-\\s](?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(?:[-\\s]\\d{2,4})?)\\b|" +
+            "(?:ref(?:\\s*(?:no\\.?|id|#))?|rrn)\\b|" +
+            "by\\s+upi\\b" +
+            ")",
         RegexOption.IGNORE_CASE
     )
     private val cuePatterns = listOf(
@@ -173,10 +183,14 @@ class StructuralSmsAnalyzer {
                 }
             }
         }
+        val nonVpaAccountSpans = mutableListOf<Pair<Int, Int>>()
         for ((accountType, pattern) in accounts) {
             for (match in structuralView.findAll(pattern)) {
                 val evidence = match.evidence() ?: continue
                 val identifier = match.evidence("identifier")?.text ?: continue
+                if (accountType == "bank_account" || accountType == "card") {
+                    nonVpaAccountSpans += evidence.startCodePoint to evidence.endCodePoint
+                }
                 candidates += candidate(
                     source, evidence, SmsCandidateKind.ACCOUNT,
                     mapOf(
@@ -188,14 +202,64 @@ class StructuralSmsAnalyzer {
             }
         }
         for (match in structuralView.findAll(counterparty)) {
-            val normalizedName = match.normalizedGroup("name") ?: continue
-            if (normalizedName.split(Regex("\\s+")).all { it in COUNTERPARTY_STOP_WORDS }) {
+            val wholeEvidence = match.evidence() ?: continue
+            val nameEvidence = match.evidence("name") ?: continue
+            val wholeStartUtf16 = source.offsetByCodePoints(0, wholeEvidence.startCodePoint)
+            val startUtf16 = source.offsetByCodePoints(0, nameEvidence.startCodePoint)
+            var rawSpan = nameEvidence.text
+            val newlineIdx = rawSpan.indexOfFirst { it == '\r' || it == '\n' }
+            if (newlineIdx >= 0) {
+                rawSpan = rawSpan.substring(0, newlineIdx)
+            }
+            val stopMatch = counterpartyStopMarker.find(rawSpan)
+            if (stopMatch != null) {
+                rawSpan = rawSpan.substring(0, stopMatch.range.first)
+            }
+            rawSpan = rawSpan.trimEnd {
+                it.isWhitespace() || Character.isSpaceChar(it) || it == '\u0085'
+            }
+            if (rawSpan.isEmpty()) continue
+            val trimmedEndUtf16 = startUtf16 + rawSpan.length
+            val trimmedEvidence = StructuralClauseSegmenter.evidence(
+                source,
+                startUtf16,
+                trimmedEndUtf16
+            )
+            val words = SmsExtractorNormalizer.normalizeText(rawSpan)
+                .split(' ')
+                .filter { it.isNotEmpty() }
+            if (words.isEmpty() || words.all { it in COUNTERPARTY_STOP_WORDS }) {
                 continue
             }
-            val evidence = match.evidence("name") ?: continue
+            if (
+                rawSpan.trim().lowercase(Locale.ROOT) == "upi" &&
+                source.substring(wholeStartUtf16, startUtf16).trim().lowercase(Locale.ROOT) == "by"
+            ) {
+                continue
+            }
+            if (
+                nonVpaAccountSpans.any { (accStart, accEnd) ->
+                    trimmedEvidence.startCodePoint < accEnd &&
+                        trimmedEvidence.endCodePoint > accStart
+                }
+            ) {
+                continue
+            }
+            if (
+                words.last() == "bank" &&
+                nonVpaAccountSpans.any { (accStart, _) ->
+                    accStart >= trimmedEvidence.endCodePoint &&
+                        source.substring(
+                            trimmedEndUtf16,
+                            source.offsetByCodePoints(0, accStart)
+                        ).trim(' ', ',', ':', '-').isEmpty()
+                }
+            ) {
+                continue
+            }
             candidates += candidate(
-                source, evidence, SmsCandidateKind.COUNTERPARTY,
-                mapOf("surface" to evidence.text), analysisId, clauses
+                source, trimmedEvidence, SmsCandidateKind.COUNTERPARTY,
+                mapOf("surface" to trimmedEvidence.text), analysisId, clauses
             )
         }
         candidates += absence(SmsCandidateKind.ACCOUNT, analysisId)
@@ -385,6 +449,8 @@ class StructuralSmsAnalyzer {
             "card_purchase" to Regex("\\b(?:card\\s+purchase|purchase\\s+on\\s+(?:your\\s+)?card)\\b", RegexOption.IGNORE_CASE),
             "merchant_payment" to Regex("\\b(?:merchant\\s+payment|purchase|spent|paid)\\b", RegexOption.IGNORE_CASE)
         )
-        val COUNTERPARTY_STOP_WORDS = setOf("your", "the", "a", "an", "account", "card", "bank")
+        val COUNTERPARTY_STOP_WORDS = setOf(
+            "your", "the", "a", "an", "account", "card", "bank", "a/c", "acct"
+        )
     }
 }
