@@ -2,6 +2,21 @@
 
 All notable changes to Pocket Financer are recorded here by Release Please.
 
+## [1.4.0](https://github.com/pocket-financer/pocket-financer-android/compare/v1.3.0...v1.4.0) (2026-12-08)
+
+
+### Features
+
+* add 3-mode SMS processing and scheduled daily sync prompt ([#63](https://github.com/pocket-financer/pocket-financer-android/issues/63)) ([2dc69d0](https://github.com/pocket-financer/pocket-financer-android/commit/2dc69d04287f27e4cdefa2702c4d9a7feb8c3dd7))
+* add flexible evidence grounding in SMS validator ([#66](https://github.com/pocket-financer/pocket-financer-android/issues/66)) ([7003dd0](https://github.com/pocket-financer/pocket-financer-android/commit/7003dd05a5c7268d0e896ff417a31534ef45205f))
+* Direction B (Rams Counterbalance) UX redesign (Phases 1-5) ([#60](https://github.com/pocket-financer/pocket-financer-android/issues/60)) ([1d99985](https://github.com/pocket-financer/pocket-financer-android/commit/1d99985d0e267f7462b25e146bfd409b8e210449))
+
+
+### Bug Fixes
+
+* harden 3-mode SMS processing, daily sync prompt, and Home Sync UX ([#65](https://github.com/pocket-financer/pocket-financer-android/issues/65)) ([de41f10](https://github.com/pocket-financer/pocket-financer-android/commit/de41f103d02342c19eb72648159af99040baa929))
+* resolve remaining cleanup audit issues across pipeline, native, and UI ([#59](https://github.com/pocket-financer/pocket-financer-android/issues/59)) ([8bb5b88](https://github.com/pocket-financer/pocket-financer-android/commit/8bb5b88993800586ce7e80bf0191e2165ef4878f))
+
 ## [1.3.0](https://github.com/pocket-financer/pocket-financer-android/compare/v1.2.0...v1.3.0) (2026-12-02)
 
 
