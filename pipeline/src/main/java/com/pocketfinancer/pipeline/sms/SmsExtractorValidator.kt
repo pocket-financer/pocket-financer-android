@@ -133,21 +133,7 @@ object SmsExtractorValidator {
         source: String,
         strictSpanCoordinates: Boolean
     ): SmsPartialFieldEvidence? = partialField {
-        val account = root.values["account"] as? JsonValue.Obj
-            ?: fail("extractor_account_reference_invalid")
-        exactKeys(
-            account,
-            setOf("reference", "evidence"),
-            "extractor_account_reference_invalid"
-        )
-        val extracted = ExtractedAccount(
-            nonEmptyString(account, "reference", "extractor_account_reference_invalid"),
-            span(
-                account.values["evidence"],
-                source,
-                strictSpanCoordinates
-            )
-        )
+        val extracted = accountField(root.values["account"], source, strictSpanCoordinates)
         val normalized = runCatching {
             SmsExtractorNormalizer.normalizeAccountField(extracted)
         }.getOrNull()
@@ -165,25 +151,12 @@ object SmsExtractorValidator {
         source: String,
         strictSpanCoordinates: Boolean
     ): SmsPartialFieldEvidence? {
-        if (root.values["counterparty"] == null || root.values["counterparty"] == JsonValue.Null) {
+        val raw = root.values["counterparty"]
+        if (raw == null || raw == JsonValue.Null) {
             return null
         }
         return partialField {
-            val counterparty = root.values["counterparty"] as? JsonValue.Obj
-                ?: fail("extractor_counterparty_invalid")
-            exactKeys(
-                counterparty,
-                setOf("value", "evidence"),
-                "extractor_counterparty_invalid"
-            )
-            val extracted = ExtractedCounterparty(
-                nonEmptyString(counterparty, "value", "extractor_counterparty_invalid"),
-                span(
-                    counterparty.values["evidence"],
-                    source,
-                    strictSpanCoordinates
-                )
-            )
+            val extracted = counterpartyField(raw, source, strictSpanCoordinates) ?: return null
             val normalized = runCatching {
                 SmsExtractorNormalizer.normalizeCounterpartyField(extracted)
             }.getOrNull()
@@ -258,40 +231,16 @@ object SmsExtractorValidator {
             strictSpanCoordinates
         )
 
-        val account = obj(root, "account", "extractor_account_reference_invalid").also {
-            exactKeys(
-                it,
-                setOf("reference", "evidence"),
-                "extractor_account_reference_invalid"
-            )
-        }
-        val accountReference = nonEmptyString(
-            account,
-            "reference",
-            "extractor_account_reference_invalid"
-        )
-        val accountEvidence = span(
-            account.values["evidence"],
+        val extractedAccount = accountField(
+            root.values["account"],
             source,
             strictSpanCoordinates
         )
-
-        val counterpartyValue = root.values.getValue("counterparty")
-        val counterparty = if (counterpartyValue == JsonValue.Null) {
-            null
-        } else {
-            (counterpartyValue as? JsonValue.Obj)?.let {
-                exactKeys(it, setOf("value", "evidence"), "extractor_counterparty_invalid")
-                ExtractedCounterparty(
-                    nonEmptyString(it, "value", "extractor_counterparty_invalid"),
-                    span(
-                        it.values["evidence"],
-                        source,
-                        strictSpanCoordinates
-                    )
-                )
-            } ?: fail("extractor_counterparty_invalid")
-        }
+        val counterparty = counterpartyField(
+            root.values.getValue("counterparty"),
+            source,
+            strictSpanCoordinates
+        )
 
         if (
             !Regex("^[A-Z]{3}$").matches(currency) ||
@@ -302,9 +251,180 @@ object SmsExtractorValidator {
         return SmsExtractorResult.Posted(
             ExtractedAmount(amountValue, currency, amountEvidence),
             ExtractedDirection(directionValue, directionEvidence),
-            ExtractedAccount(accountReference, accountEvidence),
+            extractedAccount,
             counterparty
         )
+    }
+
+    private data class EvidenceShape(val start: Long, val end: Long, val text: String)
+
+    private fun validateNonStrictEvidenceShape(
+        rawValue: JsonValue?,
+        source: String
+    ): EvidenceShape {
+        val value = rawValue as? JsonValue.Obj ?: fail("extractor_evidence_invalid")
+        exactKeys(
+            value,
+            setOf("start_scalar", "end_scalar", "text"),
+            "extractor_evidence_invalid"
+        )
+        val start = coordinate(value, "start_scalar", allowOutOfIntRange = true)
+        val end = coordinate(value, "end_scalar", allowOutOfIntRange = true)
+        val text = string(value, "text", "extractor_evidence_mismatch")
+        if (UnicodeScalarSpans.hasMalformedUtf16(text)) {
+            fail("extractor_evidence_mismatch")
+        }
+        if (UnicodeScalarSpans.hasMalformedUtf16(source)) {
+            fail("extractor_evidence_out_of_bounds")
+        }
+        return EvidenceShape(start, end, text)
+    }
+
+    private fun reconcileAccountSpan(
+        accountReference: String,
+        start: Long,
+        end: Long,
+        source: String
+    ): UnicodeScalarSpan? {
+        val normalizedRef = SmsExtractorNormalizer.normalizeAccountReference(accountReference)
+        if (normalizedRef.isEmpty()) return null
+        val reconciled = UnicodeScalarSpans.resolve(
+            source = source,
+            start = start,
+            end = end,
+            exactText = accountReference,
+            strictCoordinates = false
+        ) ?: return null
+        if (SmsExtractorNormalizer.normalizeAccountReference(reconciled.text) != normalizedRef) {
+            return null
+        }
+        return reconciled
+    }
+
+    private fun accountField(
+        rawAccount: JsonValue?,
+        source: String,
+        strictSpanCoordinates: Boolean
+    ): ExtractedAccount {
+        val account = rawAccount as? JsonValue.Obj ?: fail("extractor_account_reference_invalid")
+        exactKeys(
+            account,
+            setOf("reference", "evidence"),
+            "extractor_account_reference_invalid"
+        )
+        val accountReference = nonEmptyString(
+            account,
+            "reference",
+            "extractor_account_reference_invalid"
+        )
+        if (strictSpanCoordinates) {
+            return ExtractedAccount(
+                accountReference,
+                span(account.values["evidence"], source, strictSpanCoordinates = true)
+            )
+        }
+        val shape = validateNonStrictEvidenceShape(account.values["evidence"], source)
+        if (shape.text.isEmpty()) {
+            val reconciled = reconcileAccountSpan(accountReference, shape.start, shape.end, source)
+                ?: fail("extractor_evidence_mismatch")
+            return ExtractedAccount(accountReference, reconciled)
+        }
+        val resolved = UnicodeScalarSpans.resolve(
+            source = source,
+            start = shape.start,
+            end = shape.end,
+            exactText = shape.text,
+            strictCoordinates = false
+        )
+        if (resolved == null) {
+            if (SmsExtractorNormalizer.normalizeAccountReference(shape.text).isEmpty()) {
+                val reconciled = reconcileAccountSpan(
+                    accountReference,
+                    shape.start,
+                    shape.end,
+                    source
+                )
+                if (reconciled != null) {
+                    return ExtractedAccount(accountReference, reconciled)
+                }
+            }
+            fail("extractor_evidence_mismatch")
+        }
+        if (SmsExtractorNormalizer.normalizeAccountReference(resolved.text).isEmpty()) {
+            val reconciled = reconcileAccountSpan(accountReference, shape.start, shape.end, source)
+            if (reconciled != null) {
+                return ExtractedAccount(accountReference, reconciled)
+            }
+        }
+        return ExtractedAccount(accountReference, resolved)
+    }
+
+    private fun counterpartyField(
+        rawCounterparty: JsonValue?,
+        source: String,
+        strictSpanCoordinates: Boolean
+    ): ExtractedCounterparty? {
+        if (rawCounterparty == JsonValue.Null) return null
+        val counterparty = rawCounterparty as? JsonValue.Obj ?: fail("extractor_counterparty_invalid")
+        exactKeys(
+            counterparty,
+            setOf("value", "evidence"),
+            "extractor_counterparty_invalid"
+        )
+        val valueText = string(counterparty, "value", "extractor_counterparty_invalid")
+        if (strictSpanCoordinates) {
+            if (valueText.isEmpty()) fail("extractor_counterparty_invalid")
+            return ExtractedCounterparty(
+                valueText,
+                span(counterparty.values["evidence"], source, strictSpanCoordinates = true)
+            )
+        }
+        val shape = validateNonStrictEvidenceShape(counterparty.values["evidence"], source)
+        if (valueText.isEmpty()) return null
+        val normVal = SmsExtractorNormalizer.normalizeText(valueText)
+        if (shape.text.isEmpty()) fail("extractor_evidence_mismatch")
+        val resolved = UnicodeScalarSpans.resolve(
+            source = source,
+            start = shape.start,
+            end = shape.end,
+            exactText = shape.text,
+            strictCoordinates = false
+        )
+        if (resolved == null) {
+            if (
+                normVal.isNotEmpty() &&
+                UnicodeScalarSpans.findFlexibleOccurrences(shape.text, valueText).isNotEmpty()
+            ) {
+                val reconciled = UnicodeScalarSpans.resolve(
+                    source = source,
+                    start = shape.start,
+                    end = shape.end,
+                    exactText = valueText,
+                    strictCoordinates = false
+                ) ?: fail("extractor_evidence_mismatch")
+                return ExtractedCounterparty(valueText, reconciled)
+            }
+            fail("extractor_evidence_mismatch")
+        }
+        val normSpan = SmsExtractorNormalizer.normalizeText(resolved.text)
+        if (normSpan.isNotEmpty() && normVal == normSpan) {
+            return ExtractedCounterparty(valueText, resolved)
+        }
+        if (normVal.isNotEmpty()) {
+            val relMatches = UnicodeScalarSpans.findFlexibleOccurrences(resolved.text, valueText)
+            if (relMatches.isNotEmpty()) {
+                val (relStart, relEnd) = relMatches.first()
+                val tightStart = resolved.start + relStart
+                val tightEnd = resolved.start + relEnd
+                val tightText = UnicodeScalarSpans.slice(source, tightStart, tightEnd)
+                    ?: fail("extractor_evidence_mismatch")
+                return ExtractedCounterparty(
+                    valueText,
+                    UnicodeScalarSpan(tightStart, tightEnd, tightText)
+                )
+            }
+        }
+        return ExtractedCounterparty(valueText, resolved)
     }
 
     private fun span(
@@ -312,15 +432,15 @@ object SmsExtractorValidator {
         source: String,
         strictSpanCoordinates: Boolean
     ): UnicodeScalarSpan {
-        val value = rawValue as? JsonValue.Obj ?: fail("extractor_evidence_invalid")
-        exactKeys(
-            value,
-            setOf("start_scalar", "end_scalar", "text"),
-            "extractor_evidence_invalid"
-        )
-        val start = coordinate(value, "start_scalar", allowOutOfIntRange = !strictSpanCoordinates)
-        val end = coordinate(value, "end_scalar", allowOutOfIntRange = !strictSpanCoordinates)
         if (strictSpanCoordinates) {
+            val value = rawValue as? JsonValue.Obj ?: fail("extractor_evidence_invalid")
+            exactKeys(
+                value,
+                setOf("start_scalar", "end_scalar", "text"),
+                "extractor_evidence_invalid"
+            )
+            val start = coordinate(value, "start_scalar", allowOutOfIntRange = false)
+            val end = coordinate(value, "end_scalar", allowOutOfIntRange = false)
             if (start !in 0L..Int.MAX_VALUE.toLong() || end !in 1L..Int.MAX_VALUE.toLong()) {
                 fail("extractor_evidence_out_of_bounds")
             }
@@ -330,15 +450,13 @@ object SmsExtractorValidator {
             if (text != exact) fail("extractor_evidence_mismatch")
             return UnicodeScalarSpan(start.toInt(), end.toInt(), exact)
         }
-        val text = nonEmptyString(value, "text", "extractor_evidence_mismatch")
-        if (UnicodeScalarSpans.hasMalformedUtf16(source)) {
-            fail("extractor_evidence_out_of_bounds")
-        }
+        val shape = validateNonStrictEvidenceShape(rawValue, source)
+        if (shape.text.isEmpty()) fail("extractor_evidence_mismatch")
         return UnicodeScalarSpans.resolve(
             source = source,
-            start = start,
-            end = end,
-            exactText = text,
+            start = shape.start,
+            end = shape.end,
+            exactText = shape.text,
             strictCoordinates = false
         ) ?: fail("extractor_evidence_mismatch")
     }

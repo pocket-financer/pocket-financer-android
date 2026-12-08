@@ -54,7 +54,7 @@ object SmsContractAssets {
     const val PROFILE_INDIA_PATH = "profiles/india.json"
 
     const val MANIFEST_SHA256 =
-        "a09e433d94bfc4b3f431295d44972104ea79726ced5a6b997c3d367c12b4910c"
+        "7763162640757f26c5fee757e6e9858d2612bfe28e47bf8a56a5daea3a603ee4"
     const val EXPECTED_MANIFEST_ARTIFACT_COUNT = 19
     const val EXPECTED_ANDROID_ARTIFACT_COUNT = 17
 
