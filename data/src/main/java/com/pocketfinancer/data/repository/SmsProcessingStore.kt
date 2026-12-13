@@ -973,7 +973,7 @@ class SmsProcessingStore @Inject constructor(
                 linked.map { link ->
                     val refs = link.operationId?.let { opId ->
                         extractAnalysisReferenceIds(dao.getAnalysis(opId)?.canonicalJson)
-                    } ?: extractFallbackReferenceIds(link.rawMessage)
+                    }.orEmpty().ifEmpty { extractFallbackReferenceIds(link.rawMessage) }
                     CrossSourceMerger.CandidateSourceSlot(
                         sourceChannel = link.sourceChannel,
                         sourceConnector = link.sourceConnector,
@@ -985,7 +985,8 @@ class SmsProcessingStore @Inject constructor(
                 val txSource = tx.sourceId?.let { dao.getSource(it) }
                 val opId = database.transactionRevisionDao().getCurrent(tx.id)?.operationId
                 val refs = opId?.let { extractAnalysisReferenceIds(dao.getAnalysis(it)?.canonicalJson) }
-                    ?: extractFallbackReferenceIds(tx.rawMessage)
+                    .orEmpty()
+                    .ifEmpty { extractFallbackReferenceIds(tx.rawMessage) }
                 listOf(
                     CrossSourceMerger.CandidateSourceSlot(
                         sourceChannel = txSource?.sourceChannel ?: "sms",
@@ -1187,7 +1188,9 @@ class SmsProcessingStore @Inject constructor(
         if (canonicalJson.isNullOrBlank()) return emptySet()
         return runCatching {
             val obj = JSONObject(canonicalJson)
-            val arr = obj.optJSONArray("reference_ids") ?: return emptySet()
+            val arr = obj.optJSONObject("metadata")?.optJSONArray("reference_ids")
+                ?: obj.optJSONArray("reference_ids")
+                ?: return emptySet()
             buildSet {
                 for (i in 0 until arr.length()) {
                     val item = arr.opt(i)

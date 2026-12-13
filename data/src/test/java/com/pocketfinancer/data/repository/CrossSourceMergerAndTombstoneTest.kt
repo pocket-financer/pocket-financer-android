@@ -5,9 +5,11 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.pocketfinancer.data.db.AppDatabase
 import com.pocketfinancer.data.db.entity.AdmittedSmsSourceEntity
+import com.pocketfinancer.data.db.entity.SmsProcessingAnalysisEntity
 import com.pocketfinancer.data.db.entity.SmsProcessingOperationEntity
 import java.util.UUID
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -208,6 +210,160 @@ class CrossSourceMergerAndTombstoneTest {
             SmsProcessingStore.DISPOSITION_TOMBSTONED,
             store.discoverySourceDisposition(smsSource)
         )
+    }
+
+    @Test
+    fun `signal 1 UTR matching reads nested metadata reference_ids from persisted SmsAnalysisJson`() = runBlocking {
+        val now = 1_780_100_000_000L
+        val appRes = resolver.resolveOrCreate(
+            sourceGroundedAlias = "app:demo wallet",
+            senderOrAppHint = "Demo Wallet",
+            sourceChannel = "android_notification",
+            sourceAppPackage = "com.demo.wallet",
+            sourceAppDisplayName = "Demo Wallet",
+            now = now
+        ) as GroundedAccountResolution.UniquelyResolved
+        val bankRes = resolver.resolveOrCreate(
+            sourceGroundedAlias = "A/c XX9911",
+            senderOrAppHint = "DEMO-BANK",
+            sourceChannel = "sms",
+            now = now
+        ) as GroundedAccountResolution.UniquelyResolved
+
+        val notifSource = AdmittedSmsSourceEntity(
+            id = "src-notif-meta",
+            sourceConnector = "android_notification",
+            sourceMessageId = "notif:com.demo.wallet:201",
+            sourceProviderMessageId = "notif:com.demo.wallet:201",
+            sourceFingerprint = SmsProcessingStore.sha256("fp-notif-meta"),
+            sourceAlternateFingerprint = null,
+            sender = "com.demo.wallet",
+            rawMessage = "[Demo Wallet]\nPaid USD 19.50 to Acme Books",
+            sourceTimestamp = now,
+            messageType = 1,
+            origin = "automatic",
+            admissionReceiptId = UUID.randomUUID().toString(),
+            admittedAt = now,
+            retentionState = "retained_for_transaction",
+            deletionEpoch = 1L,
+            tombstoneMetadataJson = null,
+            sourceChannel = "android_notification",
+            sourceAppPackage = "com.demo.wallet",
+            sourceAppDisplayName = "Demo Wallet",
+            sourceTitle = "Paid USD 19.50"
+        )
+        val notifClaim = claimSource(notifSource, "ev-notif-meta", now)
+        // Store analysis using SmsAnalysisJson nested metadata.reference_ids shape
+        db.smsProcessingDao().insertAnalysis(
+            SmsProcessingAnalysisEntity(
+                id = UUID.randomUUID().toString(),
+                operationId = notifClaim.operationId,
+                analysisId = UUID.randomUUID().toString(),
+                contractVersion = "pocketfinancer.alert-analysis/3",
+                sourceHash = notifSource.sourceFingerprint,
+                configurationHash = SmsProcessingStore.sha256("cfg-digest"),
+                canonicalJson = """{"metadata":{"reference_ids":["UTR774411"]}}""",
+                createdAt = now
+            )
+        )
+        val primaryReceipt = store.persistEligibleTransaction(
+            claim = notifClaim,
+            input = SmsAutomaticTransactionInput(
+                amountMinorUnits = 1950L,
+                currency = "USD",
+                direction = "debit",
+                counterparty = "Acme Books",
+                accountId = appRes.accountId,
+                occurredAtEpochMs = now,
+                timestampProvenance = "received_at",
+                modelIdentifier = "qwen3-0.6b",
+                processingResultJson = "{}",
+                transactionFingerprint = SmsProcessingStore.sha256("tx-fp-meta"),
+                checksJson = "{}",
+                accountResolutionJson = "{}"
+            ),
+            now = now
+        )
+
+        // Incoming SMS 2 days later with matching UTR774411 (outside 5m/24h windows; requires Signal 1)
+        val smsTime = now + (2L * 86_400_000L)
+        val smsSource = AdmittedSmsSourceEntity(
+            id = "src-sms-meta",
+            sourceConnector = "android_sms",
+            sourceMessageId = "sms:2002",
+            sourceProviderMessageId = "2002",
+            sourceFingerprint = SmsProcessingStore.sha256("fp-sms-meta"),
+            sourceAlternateFingerprint = null,
+            sender = "DEMO-BANK",
+            rawMessage = "Settled USD 19.50 on XX9911 Ref UTR774411",
+            sourceTimestamp = smsTime,
+            messageType = 1,
+            origin = "automatic",
+            admissionReceiptId = UUID.randomUUID().toString(),
+            admittedAt = smsTime,
+            retentionState = "retained_for_transaction",
+            deletionEpoch = 1L,
+            tombstoneMetadataJson = null,
+            sourceChannel = "sms",
+            sourceAppPackage = null,
+            sourceAppDisplayName = null,
+            sourceTitle = null
+        )
+        claimSource(smsSource, "ev-sms-meta", smsTime)
+
+        val decision = store.evaluateCrossSourceMerge(
+            sourceId = smsSource.id,
+            amountMinorUnits = 1950L,
+            currency = "USD",
+            direction = "debit",
+            counterparty = "Different Settlement Label",
+            accountId = bankRes.accountId,
+            occurredAtEpochMs = smsTime,
+            referenceIds = setOf("UTR774411")
+        )
+        assertTrue(decision is CrossSourceMerger.Decision.AutoMerge, "Expected Signal 1 AutoMerge, got $decision")
+        assertEquals(primaryReceipt.transactionId, (decision as CrossSourceMerger.Decision.AutoMerge).targetTransactionId)
+        assertEquals("signal_1_utr", decision.linkReason)
+    }
+
+    @Test
+    fun `accountsCompatible allows payment_app with wallet_pass and rejects two distinct specific bank accounts`() {
+        val incomingPaymentApp = CrossSourceMerger.IncomingEvent(
+            sourceId = "s-in",
+            sourceChannel = "android_notification",
+            sourceConnector = "android_notification",
+            sourceAppPackage = "com.demo.pay",
+            amountMinorUnits = 1000L,
+            currency = "USD",
+            direction = "debit",
+            counterparty = "Acme Cafe",
+            accountId = "acct-app",
+            accountKind = GroundedAccountResolver.ACCOUNT_KIND_PAYMENT_APP,
+            occurredAtEpochMs = 1_000L
+        )
+        val candidateWallet = CrossSourceMerger.CandidateTransaction(
+            transactionId = "tx-w",
+            amountMinorUnits = 1000L,
+            currency = "USD",
+            direction = "debit",
+            counterparty = "Acme Cafe",
+            accountId = "acct-wallet",
+            accountKind = GroundedAccountResolver.ACCOUNT_KIND_WALLET_PASS,
+            occurredAtEpochMs = 1_000L,
+            isEdited = false,
+            slots = emptyList()
+        )
+        assertTrue(CrossSourceMerger.accountsCompatible(incomingPaymentApp, candidateWallet))
+
+        val incomingBankA = incomingPaymentApp.copy(
+            accountId = "acct-bank-a",
+            accountKind = GroundedAccountResolver.ACCOUNT_KIND_BANK_ACCOUNT
+        )
+        val candidateBankB = candidateWallet.copy(
+            accountId = "acct-bank-b",
+            accountKind = GroundedAccountResolver.ACCOUNT_KIND_BANK_ACCOUNT
+        )
+        assertFalse(CrossSourceMerger.accountsCompatible(incomingBankA, candidateBankB))
     }
 
     private suspend fun claimSource(

@@ -423,7 +423,7 @@ class TransactionsViewModel private constructor(
             currency
         )
         if (merchant.isEmpty()) {
-            onResult(false, "Select or type a merchant name.")
+            onResult(false, "Select or type a counterparty name.")
             return
         }
         if (amountText == null) {

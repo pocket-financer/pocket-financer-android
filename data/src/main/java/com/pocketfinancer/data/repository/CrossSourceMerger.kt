@@ -224,8 +224,9 @@ object CrossSourceMerger {
         if (incoming.accountId == candidate.accountId) return true
         val incRank = GroundedAccountResolver.accountKindRank(incoming.accountKind)
         val candRank = GroundedAccountResolver.accountKindRank(candidate.accountKind)
-        // A payment_app / wallet_pass hub is compatible with a specific bank/card/vpa instrument.
-        return (incRank <= 2 && candRank >= 3) || (candRank <= 2 && incRank >= 3)
+        // Two distinct specific instruments (vpa/card/bank_account, rank >= 3) are incompatible;
+        // payment_app (rank 1) and wallet_pass (rank 2) hubs remain compatible with each other and with specific instruments.
+        return !(incRank >= 3 && candRank >= 3)
     }
 
     internal fun counterpartiesMatch(first: String?, second: String?): Boolean {
