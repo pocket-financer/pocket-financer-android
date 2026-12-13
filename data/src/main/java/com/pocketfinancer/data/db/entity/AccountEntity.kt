@@ -1,5 +1,6 @@
 package com.pocketfinancer.data.db.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -11,5 +12,7 @@ data class AccountEntity(
     val bank: String,                   // detected or "Unknown Account"
     val type: String,                   // "auto-extracted", "manual", etc.
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "'bank_account'")
+    val accountKind: String = "bank_account"
 )

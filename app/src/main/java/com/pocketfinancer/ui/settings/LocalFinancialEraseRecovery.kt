@@ -7,6 +7,7 @@ import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.hardware.SlmTier
 import com.pocketfinancer.hardware.isPublishedModelArtifact
 import com.pocketfinancer.inference.SlmModelStorage
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.SmsWorkController
 import com.pocketfinancer.setup.SetupImportStore
@@ -40,7 +41,8 @@ class LocalFinancialEraseRecovery internal constructor(
     private val smsWorkController: SmsWorkController,
     private val cancelFinancialNotifications: () -> Unit,
     private val cancelDailySyncPrompt: () -> Unit = {},
-    private val resetAutomaticProcessing: suspend () -> Unit = {}
+    private val resetAutomaticProcessing: suspend () -> Unit = {},
+    private val resetAlertSourcePreferences: () -> Unit = {}
 ) {
     @Inject
     constructor(
@@ -51,7 +53,8 @@ class LocalFinancialEraseRecovery internal constructor(
         modelStorage: SlmModelStorage,
         smsWorkController: SmsWorkController,
         dailySyncPromptScheduler: DailySyncPromptScheduler,
-        automaticProcessingPreferences: AutomaticProcessingPreferences
+        automaticProcessingPreferences: AutomaticProcessingPreferences,
+        alertSourcePreferences: AlertSourcePreferences
     ) : this(
         setupImportStore = setupImportStore,
         transactionRepository = transactionRepository,
@@ -62,7 +65,11 @@ class LocalFinancialEraseRecovery internal constructor(
             NotificationManagerCompat.from(context).cancelAll()
         },
         cancelDailySyncPrompt = dailySyncPromptScheduler::cancel,
-        resetAutomaticProcessing = automaticProcessingPreferences::resetToDefaults
+        resetAutomaticProcessing = automaticProcessingPreferences::resetToDefaults,
+        resetAlertSourcePreferences = {
+            alertSourcePreferences.bumpDeletionEpoch()
+            alertSourcePreferences.resetForLocalErase()
+        }
     )
 
     fun isRecoveryPending(): Boolean =
@@ -92,6 +99,7 @@ class LocalFinancialEraseRecovery internal constructor(
                         transactionRepository.clearDatabase()
                         processingConfigurationRepository.clear()
                         resetAutomaticProcessing()
+                        resetAlertSourcePreferences()
                     },
                     cancelFinancialNotifications = cancelFinancialNotifications,
                     resetInMemoryState = {},

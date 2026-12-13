@@ -3,14 +3,15 @@ package com.pocketfinancer.pipeline.sms
 import java.util.regex.Pattern
 
 /**
- * Pure, deterministic, strictly fail-open SMS prefilter (`sms-prefilter/1`).
+ * Pure, deterministic, strictly fail-open alert prefilter (`pocketfinancer.alert-prefilter/2`).
  *
  * Parity port of `pocketfinancer_sms/prefilter.py`: excludes unambiguously
- * non-transactional alerts before local model execution while letting any
- * uncertainty or completed-movement cue pass through to the SLM.
+ * non-transactional alerts (including Android 15/16 sensitive redactions and notification
+ * group summaries) before local model execution while letting any uncertainty or
+ * completed-movement cue pass through to the SLM.
  */
 object SmsPrefilter {
-    const val POLICY_ID = "sms-prefilter/1"
+    const val POLICY_ID = "pocketfinancer.alert-prefilter/2"
 
     enum class Decision(val wireValue: String) {
         PASS("pass"),
@@ -36,15 +37,30 @@ object SmsPrefilter {
 
     private val HAS_DIGIT = Pattern.compile("""\p{Nd}""").toRegex()
 
+    private val LEADING_APP_HEADER = Pattern.compile("""^\[[^\]\r\n]{1,64}\][ \t]*\r?\n+""").toRegex()
+
+    private val OS_SENSITIVE_REDACTED = unicodeRegex(
+        """^(?:sensitive\s+(?:notification\s+)?content\s+hidden|notification\s+content\s+hidden|contents?\s+hidden)(?:\s*\(\p{Nd}+\s+(?:messages?|notifications?)\))?\.?$"""
+    )
+
+    private val NOTIFICATION_GROUP_SUMMARY = unicodeRegex(
+        """^(?:you\s+have\s+)?\p{Nd}{1,4}\s+(?:new\s+|unread\s+)?(?:notifications?|messages?|alerts?|emails?|updates?)(?:\s+from\s+\p{Nd}+\s+(?:chats?|conversations?|senders?))?\.?$"""
+    )
+
     private val FUTURE_OR_CONDITIONAL = unicodeRegex(
         """(?:\b(?:once\s+approved|on\s+approving\s+the\s+request)\b[^.!?\n]*|\b(?:will|shall|may|might|would|should|scheduled\s+to|set\s+to|about\s+to|going\s+to|yet\s+to|not(?:\s+been)?)\s+(?:be\s+)?(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|charged|paid|purchased)\b)"""
     )
 
-    private const val CURRENCY_CODE_WORD = """(?<![a-z])(?:inr|usd|eur|gbp|aed|sgd|aud|cad|jpy|chf)(?![a-z])"""
-    private const val RS_OR_INR = """(?:(?<![a-z])(?:rs\.?|inr)(?![a-z])|₹)"""
+    private const val ISO_CODES =
+        """aed|aud|brl|cad|chf|cny|czk|dkk|eur|gbp|hkd|huf|idr|ils|inr|jpy|krw|mxn|myr|nok|nzd|php|pln|ron|sar|sek|sgd|thb|try|twd|usd|vnd|zar"""
+
+    private const val CURRENCY_MARKER =
+        """(?:(?<![a-z])(?:rs\.?|${ISO_CODES})(?![a-z])|(?<![a-z])(?:s|a|au|c|ca|hk|nz|r|nt)?\$|(?<![a-z])(?:fr\.?|rm|kr)(?=\s*\p{Nd})|₹|€|£|¥|₪|₩|₱|฿|₺|₫|zł)"""
+
+    private val CURRENCY_MARKER_RE = unicodeRegex(CURRENCY_MARKER)
 
     private val COMPLETED_GUARD = unicodeRegex(
-        """(?:\b(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|paid|charged|purchased|autopaid|auto-?debited|money\s+transfer|has\s+been\s+received|received\s+towards|without\s+otp)\b|\b(?:sent|txn)\s+${RS_OR_INR}|\bpayment\s+of\s+${RS_OR_INR}.*\b(?:successful|received)\b|\btransaction\s+of\s+${RS_OR_INR}.*\bsuccessful\b)"""
+        """(?:\b(?:debited|credited|spent|deducted|withdrawn|deposited|transferred|refunded|reversed|paid|charged|purchased|autopaid|auto-?debited|money\s+transfer|has\s+been\s+received|received\s+towards|without\s+otp)\b|\b(?:sent|txn)\s+${CURRENCY_MARKER}|\bpayment\s+of\s+${CURRENCY_MARKER}.*\b(?:successful|received|completed)\b|\btransaction\s+of\s+${CURRENCY_MARKER}.*\b(?:successful|completed)\b)"""
     )
 
     private val GAMING_PROMO = unicodeRegex(
@@ -60,7 +76,7 @@ object SmsPrefilter {
     )
 
     private val COLLECT_OR_MANDATE_REQUEST = unicodeRegex(
-        """(?:\bhas\s+requested\s+(?:(?<![a-z])(?:rs\.?|inr)(?![a-z])|₹|\bmoney\b)|\bonce\s+approved,?\s*(?:money|the\s+amount)\s+will\s+be\s+debited\b|\bon\s+approving\s+the\s+request\b|\bupi[- ]mandate\s+request\b|\bcollect\s+request\b)"""
+        """(?:\bhas\s+requested\s+(?:${CURRENCY_MARKER}|\bmoney\b)|\brequested\s+(?:${CURRENCY_MARKER}\s*[\p{Nd}.,]+|[\p{Nd}.,]+\s*${CURRENCY_MARKER})\s+from\s+you\b|\bpayment\s+request\s+(?:of|for)\s+${CURRENCY_MARKER}|\bonce\s+approved,?\s*(?:money|the\s+amount)\s+will\s+be\s+debited\b|\bon\s+approving\s+the\s+request\b|\bupi[- ]mandate\s+request\b|\bcollect\s+request\b)"""
     )
 
     private const val OTP_SAME_SENTENCE_160 = """(?:\.(?!\s+[a-z])|[^.!?]){0,160}?"""
@@ -83,15 +99,37 @@ object SmsPrefilter {
     )
 
     private val FINANCIAL_CUE = unicodeRegex(
-        """(?:(?<![a-z])rs\.?(?![a-z])|${CURRENCY_CODE_WORD}|\brupees?\b|₹|\$|€|£|¥|\b(?:bank|a/c|acct|account|card|upi|vpa|neft|imps|rtgs|wallet|paytm|phonepe|gpay|simpl|slice|onecard|cred|apay|amazon\s*pay|debited|credited|spent|paid|charged|purchase|purchased|deducted|withdrawn|deposited|transferred|received|refund|reversed|txn|transaction|payment|bill|emi|mandate|autopay|balance|salary|dividend|sip|redemption|payout)\b)"""
+        """(?:(?<![a-z])(?:rs\.?|${ISO_CODES})(?![a-z])|(?<![a-z])(?:rm|fr\.)(?=\s*\p{Nd})|(?<![a-z])kr(?=\s*\p{Nd})|\brupees?\b|₹|\$|€|£|¥|₪|₩|₱|฿|₺|₫|zł|\b(?:bank|a/c|acct|account|card|visa|mastercard|amex|discover|rupay|upi|vpa|neft|imps|rtgs|nach|sepa|ach|wire|wallet|paytm|phonepe|gpay|google\s*pay|apple\s*pay|samsung\s*(?:pay|wallet)|monzo|revolut|wise|venmo|zelle|cash\s*app|paypal|simpl|slice|onecard|cred|apay|amazon\s*pay|debited|credited|spent|paid|charged|purchase|purchased|deducted|withdrawn|deposited|transferred|received|refund|reversed|txn|transaction|payment|bill|emi|mandate|autopay|balance|salary|dividend|sip|redemption|payout|top[- ]?up)\b)"""
     )
+
+    private fun payloadWithoutAppHeader(body: String): String =
+        LEADING_APP_HEADER.replaceFirst(body.trim(), "").trim()
 
     fun evaluate(body: String): Result {
         if (body.isBlank()) return Result(Decision.EXCLUDE, "empty")
+
+        val payload = payloadWithoutAppHeader(body)
+        val payloadLines = payload.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val payloadHasCompleted = COMPLETED_GUARD.containsMatchIn(
+            FUTURE_OR_CONDITIONAL.replace(payload, " ")
+        )
+        if (payloadLines.any { OS_SENSITIVE_REDACTED.matches(it) } && !payloadHasCompleted) {
+            return Result(Decision.EXCLUDE, "os_sensitive_redacted")
+        }
+
         if (!HAS_DIGIT.containsMatchIn(body)) return Result(Decision.EXCLUDE, "no_digits")
 
         val sanitized = FUTURE_OR_CONDITIONAL.replace(body, " ")
         val hasCompleted = COMPLETED_GUARD.containsMatchIn(sanitized)
+        if (!hasCompleted && (
+                NOTIFICATION_GROUP_SUMMARY.matches(payload) ||
+                    (payloadLines.size >= 2 &&
+                        NOTIFICATION_GROUP_SUMMARY.matches(payloadLines.last()) &&
+                        !CURRENCY_MARKER_RE.containsMatchIn(payload))
+                )
+        ) {
+            return Result(Decision.EXCLUDE, "notification_group_summary")
+        }
         if (
             GAMING_PROMO.containsMatchIn(body) &&
             (!hasCompleted || (GAMING_SPAM_CUE.containsMatchIn(body) && !DEBIT_COMPLETED.containsMatchIn(sanitized)))
@@ -110,9 +148,7 @@ object SmsPrefilter {
         if (BROKERAGE_EOD_REPORT.containsMatchIn(body)) {
             return Result(Decision.EXCLUDE, "brokerage_eod_report")
         }
-        if (!FINANCIAL_CUE.containsMatchIn(body)) {
-            return Result(Decision.EXCLUDE, "no_financial_cue")
-        }
+        if (!FINANCIAL_CUE.containsMatchIn(body)) return Result(Decision.EXCLUDE, "no_financial_cue")
         return Result(Decision.PASS, "eligible")
     }
 }

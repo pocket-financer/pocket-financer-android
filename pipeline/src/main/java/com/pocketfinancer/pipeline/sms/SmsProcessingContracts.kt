@@ -55,8 +55,22 @@ data class SmsClauseAnnotation(
     val financialFamilies: List<SmsFinancialFamily>
 )
 
+data class SmsReferenceId(
+    val refType: String,
+    val value: String,
+    val evidence: SmsEvidenceSpan
+)
+
+data class SmsEmbeddedTimestamp(
+    val rawText: String,
+    val normalizedIso: String,
+    val epochMs: Long?,
+    val precision: String,
+    val evidence: SmsEvidenceSpan
+)
+
 data class SmsAnalysis(
-    val contract: String = "pocketfinancer.sms-analysis/2",
+    val contract: String = SmsContractAssets.ANALYSIS_CONTRACT,
     val analysisId: String,
     val configurationHash: String,
     val sourceHash: String,
@@ -73,7 +87,9 @@ data class SmsAnalysis(
     val sourceTimestampEpochMs: Long?,
     val sourceTimestampProvenance: String,
     val unicodeDatabaseVersion: String,
-    val clauseAnnotations: List<SmsClauseAnnotation>
+    val clauseAnnotations: List<SmsClauseAnnotation>,
+    val referenceIds: List<SmsReferenceId> = emptyList(),
+    val embeddedTimestamps: List<SmsEmbeddedTimestamp> = emptyList()
 )
 
 sealed interface SmsProcessingOutcome {

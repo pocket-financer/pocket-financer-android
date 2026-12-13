@@ -24,5 +24,9 @@ data class QueuedSmsCandidate(
     val messageType: Int,
     val origin: SmsCandidateOrigin,
     val claimToken: String?,
-    val attemptCount: Int
+    val attemptCount: Int,
+    val sourceChannel: String = "sms",
+    val sourceAppPackage: String? = null,
+    val sourceAppDisplayName: String? = null,
+    val sourceTitle: String? = null
 )

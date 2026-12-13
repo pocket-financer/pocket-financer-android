@@ -1,6 +1,7 @@
 package com.pocketfinancer.pipeline.sms
 
 import android.content.Context
+import com.pocketfinancer.data.repository.CrossSourceMerger
 import com.pocketfinancer.data.repository.GroundedAccountResolution
 import com.pocketfinancer.data.repository.GroundedAccountResolver
 import com.pocketfinancer.data.repository.SmsAutomaticDuplicateWindowConflict
@@ -9,6 +10,7 @@ import com.pocketfinancer.data.repository.SmsAutomaticTransactionInput
 import com.pocketfinancer.data.repository.SmsOperationClaim
 import com.pocketfinancer.data.repository.SmsProcessingStore
 import com.pocketfinancer.data.repository.SmsReviewV2Evidence
+import com.pocketfinancer.data.repository.SmsSourceEvidence
 import com.pocketfinancer.hardware.DeviceCapabilities
 import com.pocketfinancer.hardware.resolveActiveSlmTier
 import com.pocketfinancer.inference.CandidateSelectorRuntimeProfile
@@ -272,14 +274,17 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         val tokenRelay = LiveTokenRelay(operation.operationId, observer)
         val grammarEnabled = operation.configuration.grammarEnabled
         val request = DirectSmsExtractorRequest(
-            evidence.body,
-            SmsProcessingJson.senderFamily(evidence.sender),
-            operation.configuration.primaryCurrency,
-            operation.configuration.enabledProfiles,
-            SmsProcessingJson.advisoryEvidence(analysis),
-            SmsContractAssets.readExtractorPrompt(context.assets),
-            if (grammarEnabled) SmsContractAssets.readExtractorGrammar(context.assets) else "",
-            SlmTokenCallback(tokenRelay::onToken)
+            source = evidence.body,
+            senderFamily = SmsProcessingJson.senderFamily(evidence.sender),
+            primaryCurrency = operation.configuration.primaryCurrency,
+            profileIds = operation.configuration.enabledProfiles,
+            advisoryEvidence = SmsProcessingJson.advisoryEvidence(analysis),
+            prompt = SmsContractAssets.readExtractorPrompt(context.assets),
+            grammar = if (grammarEnabled) SmsContractAssets.readExtractorGrammar(context.assets) else "",
+            jsonCallback = SlmTokenCallback(tokenRelay::onToken),
+            sourceChannel = evidence.sourceChannel,
+            sourceAppId = evidence.sourceAppPackage,
+            sourceAppDisplayName = evidence.sourceAppDisplayName
         )
         val profile = CandidateSelectorRuntimeProfile()
         store.transition(claim, "triaged", "selector_running", System.currentTimeMillis())
@@ -371,9 +376,10 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         val normalized = try {
             (parsed as? SmsExtractorResult.Posted)?.let {
                 SmsExtractorNormalizer.normalize(
-                    it,
-                    operation.configuration.primaryCurrency,
-                    operation.configuration.enabledProfiles
+                    posted = it,
+                    primaryCurrency = operation.configuration.primaryCurrency,
+                    enabledProfiles = operation.configuration.enabledProfiles,
+                    source = evidence.body
                 )
             }
         } catch (error: SmsExtractorValidationException) {
@@ -422,6 +428,7 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
                 claim,
                 operation,
                 analysis,
+                evidence,
                 requireNotNull(normalized),
                 observer
             )
@@ -551,10 +558,17 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         claim: SmsOperationClaim,
         operation: SmsOperationSnapshot,
         analysis: SmsAnalysis,
+        evidence: SmsSourceEvidence,
         normalized: NormalizedSmsExtraction,
         observer: SmsProcessingObserver
     ): SmsProcessingOutcome {
-        val resolution = accountResolver.resolve(normalized.accountReference)
+        val resolution = accountResolver.resolveOrCreate(
+            sourceGroundedAlias = normalized.accountReference,
+            senderOrAppHint = evidence.sender,
+            sourceChannel = evidence.sourceChannel,
+            sourceAppPackage = evidence.sourceAppPackage,
+            sourceAppDisplayName = evidence.sourceAppDisplayName
+        )
         emit(
             claim,
             "account_resolution",
@@ -567,6 +581,21 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
             "${normalized.minorUnits}\u0000${normalized.currency}\u0000${normalized.direction}\u0000" +
                 "${accountId.orEmpty()}\u0000${operation.configuration.receivedTimestampEpochMs}"
         )
+        val mergeDecision = if (accountId != null) {
+            store.evaluateCrossSourceMerge(
+                sourceId = operation.configuration.sourceId,
+                amountMinorUnits = normalized.minorUnits,
+                currency = normalized.currency,
+                direction = normalized.direction,
+                counterparty = normalized.counterparty,
+                accountId = accountId,
+                occurredAtEpochMs = operation.configuration.receivedTimestampEpochMs,
+                referenceIds = analysis.referenceIds.map { it.value }.toSet(),
+                embeddedTimestampsEpochMs = analysis.embeddedTimestamps.mapNotNull { it.epochMs }
+            )
+        } else {
+            CrossSourceMerger.Decision.Distinct
+        }
         val matches = store.duplicateMatchCounts(
             operationId = operation.operationId,
             sourceId = operation.configuration.sourceId,
@@ -582,6 +611,9 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         )
         val duplicateStatus = when {
             matches.persistedSourceEvents > 0 -> "already_persisted"
+            mergeDecision is CrossSourceMerger.Decision.SameSourcePossibleDuplicate -> "possible_duplicate"
+            mergeDecision is CrossSourceMerger.Decision.AmbiguousReview -> "possible_delayed_duplicate"
+            mergeDecision is CrossSourceMerger.Decision.AutoMerge -> "clear"
             matches.matchingTransactionFingerprints > 0 || matches.windowDuplicateMatches > 0 ->
                 "possible_duplicate"
             else -> "clear"
@@ -591,6 +623,7 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
             addAll(accountReasons)
             when (duplicateStatus) {
                 "already_persisted" -> add("duplicate_already_persisted")
+                "possible_delayed_duplicate" -> add("possible_delayed_duplicate")
                 "clear" -> Unit
                 else -> add("duplicate_possible")
             }
@@ -650,24 +683,41 @@ class DefaultSmsProcessingCoordinator @Inject constructor(
         emit(claim, "reconstruction", "completed", emptyList(), observer)
         emit(claim, "persistence_gate", "completed", emptyList(), observer)
         emit(claim, "settlement", "running", emptyList(), observer)
+        val txInput = SmsAutomaticTransactionInput(
+            amountMinorUnits = normalized.minorUnits,
+            currency = normalized.currency,
+            direction = normalized.direction,
+            counterparty = normalized.counterparty,
+            accountId = accountId,
+            occurredAtEpochMs = operation.configuration.receivedTimestampEpochMs,
+            timestampProvenance = operation.configuration.receivedTimestampProvenance,
+            modelIdentifier = requireNotNull(operation.configuration.modelIdentifier),
+            primaryCurrency = operation.configuration.primaryCurrency,
+            processingResultJson = resultJson,
+            transactionFingerprint = fingerprint,
+            checksJson = SmsProcessingJson.checksJson(true, null, "clear"),
+            accountResolutionJson = CanonicalAndroidJson.stringify(accountJson)
+        )
         return try {
+            if (mergeDecision is CrossSourceMerger.Decision.AutoMerge) {
+                val receipt = store.mergeIntoExistingTransaction(
+                    claim = claim,
+                    targetTransactionId = mergeDecision.targetTransactionId,
+                    linkReason = mergeDecision.linkReason,
+                    input = txInput,
+                    upgradeAccount = mergeDecision.upgradeAccount,
+                    enrichCounterparty = mergeDecision.enrichCounterparty,
+                    now = System.currentTimeMillis()
+                )
+                return SmsProcessingOutcome.Persisted(
+                    operation.operationId,
+                    listOf(receipt.transactionId),
+                    alreadyCommitted = true
+                )
+            }
             val receipt = store.persistEligibleTransaction(
                 claim,
-                SmsAutomaticTransactionInput(
-                    amountMinorUnits = normalized.minorUnits,
-                    currency = normalized.currency,
-                    direction = normalized.direction,
-                    counterparty = normalized.counterparty,
-                    accountId = accountId,
-                    occurredAtEpochMs = operation.configuration.receivedTimestampEpochMs,
-                    timestampProvenance = operation.configuration.receivedTimestampProvenance,
-                    modelIdentifier = requireNotNull(operation.configuration.modelIdentifier),
-                    primaryCurrency = operation.configuration.primaryCurrency,
-                    processingResultJson = resultJson,
-                    transactionFingerprint = fingerprint,
-                    checksJson = SmsProcessingJson.checksJson(true, null, "clear"),
-                    accountResolutionJson = CanonicalAndroidJson.stringify(accountJson)
-                ),
+                txInput,
                 System.currentTimeMillis()
             )
             SmsProcessingOutcome.Persisted(

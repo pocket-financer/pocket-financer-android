@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
@@ -153,6 +154,9 @@ fun TransactionsScreen(
     var editDraft by remember { mutableStateOf<GroundedEditorDraft?>(null) }
     var editBusy by remember { mutableStateOf(false) }
     var editError by remember { mutableStateOf<String?>(null) }
+    var showManualEntrySheet by remember { mutableStateOf(false) }
+    var manualEntryBusy by remember { mutableStateOf(false) }
+    var manualEntryError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isSearching) {
         if (isSearching) {
@@ -235,7 +239,11 @@ fun TransactionsScreen(
                 }
             },
             onSelectDirection = viewModel::updateDirectionFilter,
-            onSelectAccount = viewModel::selectAccount
+            onSelectAccount = viewModel::selectAccount,
+            onAddClick = {
+                manualEntryError = null
+                showManualEntrySheet = true
+            }
         )
 
         val hasPinnedWork =
@@ -468,6 +476,41 @@ fun TransactionsScreen(
             }
         )
     }
+
+    if (showManualEntrySheet) {
+        ManualTransactionSheet(
+            accounts = state.accounts,
+            primaryCurrency = state.primaryCurrency,
+            isBusy = manualEntryBusy,
+            errorMessage = manualEntryError,
+            onSave = { amountMinor, currency, type, counterparty, accId, newAccName, occurredAt, note ->
+                manualEntryBusy = true
+                manualEntryError = null
+                viewModel.saveManualTransaction(
+                    amountMinorUnits = amountMinor,
+                    currencyCode = currency,
+                    type = type,
+                    counterparty = counterparty,
+                    selectedAccountId = accId,
+                    newAccountName = newAccName,
+                    occurredAtEpochMs = occurredAt,
+                    note = note
+                ) { ok, err ->
+                    manualEntryBusy = false
+                    if (ok) {
+                        showManualEntrySheet = false
+                        manualEntryError = null
+                    } else {
+                        manualEntryError = err
+                    }
+                }
+            },
+            onDismiss = {
+                showManualEntrySheet = false
+                manualEntryError = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -485,7 +528,8 @@ internal fun TransactionsTopChrome(
     onSearchQueryChange: (String) -> Unit,
     onSyncClick: () -> Unit,
     onSelectDirection: (TimelineDirectionFilter) -> Unit,
-    onSelectAccount: (String) -> Unit
+    onSelectAccount: (String) -> Unit,
+    onAddClick: (() -> Unit)? = null
 ) {
     val colors = PocketFinancerTheme.colors
     Column(
@@ -523,7 +567,7 @@ internal fun TransactionsTopChrome(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Merchant, amount, account…",
+                                text = "Counterparty, amount, account…",
                                 color = colors.inkMuted,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
@@ -586,6 +630,30 @@ internal fun TransactionsTopChrome(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (onAddClick != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(DirectionBRadii.chip))
+                                    .background(colors.surface)
+                                    .border(
+                                        BorderStroke(DirectionBRadii.hairline, colors.rule),
+                                        RoundedCornerShape(DirectionBRadii.chip)
+                                    )
+                                    .clickable(role = Role.Button, onClick = onAddClick)
+                                    .semantics { contentDescription = "Add manual transaction" }
+                                    .testTag("timeline-add-manual-button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = colors.inkPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .size(32.dp)

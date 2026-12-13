@@ -28,7 +28,7 @@ class ModelUpgradePolicyTest {
             allowDebugEmulatorOverride = false
         )
 
-        assertEquals(SlmTier.DEFAULT_ONBOARDING_SLM, target.tier)
+        assertEquals(SlmTier.QWEN3_0_6B_Q8_0, target.tier)
         assertFalse(target.isDebugEmulatorOverride)
     }
 
@@ -66,8 +66,8 @@ class ModelUpgradePolicyTest {
             allowDebugEmulatorOverride = true
         )
 
-        assertEquals(SlmTier.DEFAULT_ONBOARDING_SLM, lowRam.tier)
-        assertEquals(SlmTier.DEFAULT_ONBOARDING_SLM, lowStorage.tier)
+        assertEquals(SlmTier.QWEN3_0_6B_Q8_0, lowRam.tier)
+        assertEquals(SlmTier.QWEN3_0_6B_Q8_0, lowStorage.tier)
         assertFalse(lowRam.isDebugEmulatorOverride)
         assertFalse(lowStorage.isDebugEmulatorOverride)
     }

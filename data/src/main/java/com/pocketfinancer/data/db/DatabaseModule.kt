@@ -1,9 +1,11 @@
 package com.pocketfinancer.data.db
 
 import com.pocketfinancer.data.db.dao.AccountDao
+import com.pocketfinancer.data.db.dao.MonitoredAppDao
 import com.pocketfinancer.data.db.dao.QueuedSmsCandidateDao
 import com.pocketfinancer.data.db.dao.SmsProcessingDao
 import com.pocketfinancer.data.db.dao.TransactionDao
+import com.pocketfinancer.data.db.dao.TransactionLinkedSourceDao
 import com.pocketfinancer.data.db.dao.TransactionRevisionDao
 import dagger.Module
 import dagger.Provides
@@ -44,5 +46,15 @@ object DatabaseModule {
     @Provides
     fun provideTransactionRevisionDao(db: AppDatabase): TransactionRevisionDao {
         return db.transactionRevisionDao()
+    }
+
+    @Provides
+    fun provideTransactionLinkedSourceDao(db: AppDatabase): TransactionLinkedSourceDao {
+        return db.transactionLinkedSourceDao()
+    }
+
+    @Provides
+    fun provideMonitoredAppDao(db: AppDatabase): MonitoredAppDao {
+        return db.monitoredAppDao()
     }
 }

@@ -119,8 +119,10 @@ internal object SmsProcessingJson {
                 )
                 .put(
                     "account",
-                    JSONObject().put("reference", value.account.reference)
-                        .put("evidence", span(value.account.evidence))
+                    value.account?.let {
+                        JSONObject().put("reference", it.reference)
+                            .put("evidence", span(it.evidence))
+                    } ?: JSONObject.NULL
                 )
                 .put(
                     "counterparty",
@@ -137,23 +139,27 @@ internal object SmsProcessingJson {
             JSONObject().put("minor_units", value.minorUnits).put("currency", value.currency)
         )
         .put("direction", value.direction)
-        .put("account_reference", value.accountReference)
+        .put("account_reference", value.accountReference ?: JSONObject.NULL)
         .put("counterparty", value.counterparty ?: JSONObject.NULL)
         .put(
             "evidence",
             JSONObject()
                 .put("amount", span(value.amountEvidence))
                 .put("direction", span(value.directionEvidence))
-                .put("account", span(value.accountEvidence))
+                .put("account", value.accountEvidence?.let(::span) ?: JSONObject.NULL)
                 .put("counterparty", value.counterpartyEvidence?.let(::span) ?: JSONObject.NULL)
         )
 
     fun account(
         value: GroundedAccountResolution,
-        normalizedReference: String
+        normalizedReference: String?
     ): JSONObject {
-        val aliasKey = normalizedReference.takeIf(String::isNotEmpty)?.let {
-            if ('@' in it) "vpa:$it" else "suffix:$it"
+        val aliasKey = normalizedReference?.takeIf(String::isNotEmpty)?.let {
+            when {
+                it.startsWith("app:") -> it
+                '@' in it -> "vpa:$it"
+                else -> "suffix:$it"
+            }
         }
         return when (value) {
             GroundedAccountResolution.Missing -> baseAccount("missing", 0, null, null, null)
@@ -277,7 +283,7 @@ internal object SmsProcessingJson {
         .put("account_id", accountId ?: JSONObject.NULL)
         .put("normalized_reference", normalizedReference ?: JSONObject.NULL)
         .put("matched_alias_hash", aliasHash ?: JSONObject.NULL)
-        .put("provenance", "pocketfinancer.account-resolution-profile/1")
+        .put("provenance", SmsContractAssets.ACCOUNT_RESOLUTION_PROFILE_CONTRACT)
 
     private fun normalizedFields(value: NormalizedSmsExtraction): List<SmsPartialFieldEvidence> =
         buildList {
@@ -299,15 +305,17 @@ internal object SmsProcessingJson {
                     "normalization"
                 )
             )
-            add(
-                SmsPartialFieldEvidence(
-                    "account",
-                    value.accountEvidence,
-                    JSONObject.quote(value.accountReference),
-                    "valid",
-                    "normalization"
+            if (value.accountReference != null && value.accountEvidence != null) {
+                add(
+                    SmsPartialFieldEvidence(
+                        "account",
+                        value.accountEvidence,
+                        JSONObject.quote(value.accountReference),
+                        "valid",
+                        "normalization"
+                    )
                 )
-            )
+            }
             if (value.counterparty != null && value.counterpartyEvidence != null) {
                 add(
                     SmsPartialFieldEvidence(
@@ -368,6 +376,7 @@ internal object SmsProcessingJson {
     private fun duplicateReason(status: String): String? = when (status) {
         "clear" -> null
         "already_persisted" -> "duplicate_already_persisted"
+        "possible_delayed_duplicate" -> "possible_delayed_duplicate"
         else -> "duplicate_possible"
     }
 

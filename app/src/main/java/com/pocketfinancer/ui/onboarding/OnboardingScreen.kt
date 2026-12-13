@@ -164,7 +164,18 @@ fun OnboardingScreen(
                     permanentlyDenied = smsPermissionsPermanentlyDenied(
                         context = context,
                         deniedCount = state.deniedCount
-                    )
+                    ),
+                    appNotificationsEnabled = state.appNotificationsEnabled,
+                    notificationAccessGranted = state.notificationAccessGranted,
+                    bankSmsEnabled = state.bankSmsEnabled,
+                    onToggleAppNotifications = viewModel::setAppNotificationsEnabled,
+                    onToggleBankSms = viewModel::setBankSmsEnabled,
+                    onOpenNotificationListenerSettings = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        )
+                    },
+                    onContinue = viewModel::continueFromPermissions
                 )
 
                 // Model work no longer belongs before the app shell. These
@@ -341,7 +352,14 @@ internal fun SmsPermissionStep(
     deniedCount: Int,
     permanentlyDenied: Boolean,
     onRequestPermission: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    appNotificationsEnabled: Boolean = true,
+    notificationAccessGranted: Boolean = false,
+    bankSmsEnabled: Boolean = true,
+    onToggleAppNotifications: (Boolean) -> Unit = {},
+    onToggleBankSms: (Boolean) -> Unit = {},
+    onOpenNotificationListenerSettings: () -> Unit = {},
+    onContinue: () -> Unit = {}
 ) {
     val colors = PocketFinancerTheme.colors
     Column(
@@ -370,25 +388,29 @@ internal fun SmsPermissionStep(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            text = "STEP 2 OF 2 · SMS ACCESS",
+            text = "STEP 2 OF 2 · ALERT CAPTURE",
             color = colors.inkMuted,
             style = AppTypography.eyebrow
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "SMS access is required",
+            text = if (bankSmsEnabled) {
+                "Choose alert capture channels"
+            } else {
+                "Enable App Notifications"
+            },
             color = colors.inkPrimary,
             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "It lets Pocket Financer discover transaction alerts and capture new eligible alerts. Personal, OTP, and promotional messages are filtered before local AI processing.",
+            text = "Pocket Financer captures alerts locally from wallets, banks, and payment apps. Personal chats, OTPs, and promos are dropped before AI runs.",
             color = colors.inkMuted,
             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -398,57 +420,156 @@ internal fun SmsPermissionStep(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp
         ) {
-            Text(
-                text = if (deniedCount == 0) {
-                    "The app shell opens as soon as SMS access is granted. Model preparation and history import happen later, only after you confirm them."
-                } else {
-                    "Nothing was downloaded. Grant SMS access when you are ready to continue."
-                },
-                color = colors.inkMuted,
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
-                modifier = Modifier.padding(16.dp)
-            )
-        }
-        Spacer(Modifier.height(24.dp))
-
-        if (permanentlyDenied) {
-            OnboardingPrimaryButton(
-                label = "Open app settings",
-                leadingSettingsIcon = true,
-                onClick = onOpenSettings,
-                modifier = Modifier.testTag("onboarding-open-settings-button")
-            )
-            Spacer(Modifier.height(10.dp))
-            Surface(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(DirectionBRadii.row))
-                    .clickable(role = Role.Button, onClick = onRequestPermission),
-                color = colors.surface,
-                shape = RoundedCornerShape(DirectionBRadii.row),
-                border = BorderStroke(DirectionBRadii.hairline, colors.rule),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 13.dp),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Check permission again",
-                        color = colors.inkPrimary,
-                        style = MaterialTheme.typography.labelLarge
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App Notifications (Global)",
+                            color = colors.inkPrimary,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = if (notificationAccessGranted) {
+                                "Notification access granted"
+                            } else {
+                                "Works with Google Wallet, Revolut, Monzo, GPay, Chase & email alerts"
+                            },
+                            color = if (notificationAccessGranted) colors.green else colors.inkMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = appNotificationsEnabled,
+                        onCheckedChange = onToggleAppNotifications
+                    )
+                }
+                if (appNotificationsEnabled && !notificationAccessGranted) {
+                    OnboardingPrimaryButton(
+                        label = "Allow Notification Access",
+                        leadingSettingsIcon = true,
+                        onClick = onOpenNotificationListenerSettings,
+                        modifier = Modifier.testTag("onboarding-allow-notification-access-button")
                     )
                 }
             }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = colors.surface,
+            shape = RoundedCornerShape(DirectionBRadii.card),
+            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Bank SMS (Optional)",
+                            color = colors.inkPrimary,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = if (bankSmsEnabled) {
+                                "Recommended in India for bank & card SMS capture"
+                            } else {
+                                "Off — SMS permission is not required"
+                            },
+                            color = colors.inkMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = bankSmsEnabled,
+                        onCheckedChange = onToggleBankSms,
+                        modifier = Modifier.testTag("onboarding-bank-sms-switch")
+                    )
+                }
+                if (!bankSmsEnabled && deniedCount == 0) {
+                    Text(
+                        text = "The app shell opens immediately; SMS access stays off unless you enable it.",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp)
+                    )
+                } else if (deniedCount > 0 && bankSmsEnabled) {
+                    Text(
+                        text = "Nothing was downloaded. Grant SMS access or turn Bank SMS off to continue.",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+
+        if (bankSmsEnabled) {
+            if (permanentlyDenied) {
+                OnboardingPrimaryButton(
+                    label = "Open app settings",
+                    leadingSettingsIcon = true,
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("onboarding-open-settings-button")
+                )
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(DirectionBRadii.row))
+                        .clickable(role = Role.Button, onClick = onRequestPermission),
+                    color = colors.surface,
+                    shape = RoundedCornerShape(DirectionBRadii.row),
+                    border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Check permission again",
+                            color = colors.inkPrimary,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            } else {
+                OnboardingPrimaryButton(
+                    label = if (deniedCount == 0) "Allow SMS access" else "Try again",
+                    trailingArrow = false,
+                    onClick = onRequestPermission,
+                    modifier = Modifier.testTag("onboarding-allow-sms-button")
+                )
+            }
         } else {
             OnboardingPrimaryButton(
-                label = if (deniedCount == 0) "Allow SMS access" else "Try again",
-                trailingArrow = false,
-                onClick = onRequestPermission,
-                modifier = Modifier.testTag("onboarding-allow-sms-button")
+                label = "Continue to Pocket Financer",
+                trailingArrow = true,
+                onClick = onContinue,
+                modifier = Modifier.testTag("onboarding-continue-no-sms-button")
             )
         }
     }

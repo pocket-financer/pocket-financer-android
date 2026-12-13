@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import com.pocketfinancer.pipeline.sms.SmsContractAssets
 import com.pocketfinancer.pipeline.sms.SmsPrefilter
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
@@ -409,7 +410,7 @@ internal fun HomeSyncState.ownsManualStopTarget(
 ): Boolean = expectedRunId.isNotBlank() && activeRunId == expectedRunId
 
 @HiltViewModel
-class HomeViewModel @Inject constructor(
+class HomeViewModel private constructor(
     @ApplicationContext private val context: Context,
     private val transactionRepository: TransactionRepository,
     private val accountRepository: AccountRepository,
@@ -430,8 +431,96 @@ class HomeViewModel @Inject constructor(
         ProcessingConfigurationRepository,
     private val smsReviewRepository: SmsReviewRepository,
     private val smsIngestionRepository: SmsIngestionRepository,
-    private val smsWorkScheduler: SmsWorkScheduler
+    private val smsWorkScheduler: SmsWorkScheduler,
+    private val alertSourcePreferences: AlertSourcePreferences?,
+    @Suppress("UNUSED_PARAMETER") unusedMarker: Boolean
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        transactionRepository: TransactionRepository,
+        accountRepository: AccountRepository,
+        syncManager: HomeSyncManager,
+        modelStorage: SlmModelStorage,
+        deviceCapabilities: DeviceCapabilities,
+        modelDownloader: ModelDownloader,
+        onboardingSyncManager: OnboardingSyncManager,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        smsRepository: SmsRepository,
+        setupImportStore: SetupImportStore,
+        modelUpgradeSessionDismissalStore: ModelUpgradeSessionDismissalStore,
+        automaticProcessingPreferences: AutomaticProcessingPreferences,
+        automaticSmsProcessingActivityStore: AutomaticSmsProcessingActivityStore,
+        processingConfigurationRepository: ProcessingConfigurationRepository,
+        smsReviewRepository: SmsReviewRepository,
+        smsIngestionRepository: SmsIngestionRepository,
+        smsWorkScheduler: SmsWorkScheduler,
+        alertSourcePreferences: AlertSourcePreferences
+    ) : this(
+        context = context,
+        transactionRepository = transactionRepository,
+        accountRepository = accountRepository,
+        syncManager = syncManager,
+        modelStorage = modelStorage,
+        deviceCapabilities = deviceCapabilities,
+        modelDownloader = modelDownloader,
+        onboardingSyncManager = onboardingSyncManager,
+        appFlowCoordinator = appFlowCoordinator,
+        smsRepository = smsRepository,
+        setupImportStore = setupImportStore,
+        modelUpgradeSessionDismissalStore = modelUpgradeSessionDismissalStore,
+        automaticProcessingPreferences = automaticProcessingPreferences,
+        automaticSmsProcessingActivityStore = automaticSmsProcessingActivityStore,
+        processingConfigurationRepository = processingConfigurationRepository,
+        smsReviewRepository = smsReviewRepository,
+        smsIngestionRepository = smsIngestionRepository,
+        smsWorkScheduler = smsWorkScheduler,
+        alertSourcePreferences = alertSourcePreferences,
+        unusedMarker = false
+    )
+
+    internal constructor(
+        context: Context,
+        transactionRepository: TransactionRepository,
+        accountRepository: AccountRepository,
+        syncManager: HomeSyncManager,
+        modelStorage: SlmModelStorage,
+        deviceCapabilities: DeviceCapabilities,
+        modelDownloader: ModelDownloader,
+        onboardingSyncManager: OnboardingSyncManager,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        smsRepository: SmsRepository,
+        setupImportStore: SetupImportStore,
+        modelUpgradeSessionDismissalStore: ModelUpgradeSessionDismissalStore,
+        automaticProcessingPreferences: AutomaticProcessingPreferences,
+        automaticSmsProcessingActivityStore: AutomaticSmsProcessingActivityStore,
+        processingConfigurationRepository: ProcessingConfigurationRepository,
+        smsReviewRepository: SmsReviewRepository,
+        smsIngestionRepository: SmsIngestionRepository,
+        smsWorkScheduler: SmsWorkScheduler
+    ) : this(
+        context = context,
+        transactionRepository = transactionRepository,
+        accountRepository = accountRepository,
+        syncManager = syncManager,
+        modelStorage = modelStorage,
+        deviceCapabilities = deviceCapabilities,
+        modelDownloader = modelDownloader,
+        onboardingSyncManager = onboardingSyncManager,
+        appFlowCoordinator = appFlowCoordinator,
+        smsRepository = smsRepository,
+        setupImportStore = setupImportStore,
+        modelUpgradeSessionDismissalStore = modelUpgradeSessionDismissalStore,
+        automaticProcessingPreferences = automaticProcessingPreferences,
+        automaticSmsProcessingActivityStore = automaticSmsProcessingActivityStore,
+        processingConfigurationRepository = processingConfigurationRepository,
+        smsReviewRepository = smsReviewRepository,
+        smsIngestionRepository = smsIngestionRepository,
+        smsWorkScheduler = smsWorkScheduler,
+        alertSourcePreferences = null,
+        unusedMarker = true
+    )
 
     private val _selectedPeriod = MutableStateFlow("Day")
     val selectedPeriod: StateFlow<String> = _selectedPeriod.asStateFlow()
@@ -854,6 +943,53 @@ class HomeViewModel @Inject constructor(
         }
     }
 
+    fun saveManualTransaction(
+        amountMinorUnits: Long,
+        currencyCode: String,
+        type: TransactionType,
+        counterparty: String,
+        selectedAccountId: String?,
+        newAccountName: String,
+        occurredAtEpochMs: Long,
+        note: String,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val outcome = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    val accountId = if (!selectedAccountId.isNullOrBlank()) {
+                        selectedAccountId
+                    } else {
+                        val trimmedName = newAccountName.trim().ifEmpty { "Cash / Manual" }
+                        accountRepository.createAccount(
+                            name = trimmedName,
+                            bank = trimmedName,
+                            accountKind = "manual",
+                            type = "manual"
+                        ).id
+                    }
+                    transactionRepository.insertManualTransaction(
+                        amountMinorUnits = amountMinorUnits,
+                        currencyCode = currencyCode,
+                        type = type,
+                        counterparty = counterparty,
+                        accountId = accountId,
+                        occurredAtEpochMs = occurredAtEpochMs,
+                        note = note
+                    )
+                } ?: error("Ledger is busy. Try again in a moment.")
+            }
+            if (outcome.isSuccess) {
+                onResult(true, null)
+            } else {
+                onResult(
+                    false,
+                    outcome.exceptionOrNull()?.message ?: "Could not save manual entry."
+                )
+            }
+        }
+    }
+
     fun selectUpgradePrimaryCurrency(currency: String) {
         val normalized = currency.trim().uppercase()
         if (normalized !in ProcessingConfigurationRepository.SUPPORTED) return
@@ -891,7 +1027,10 @@ class HomeViewModel @Inject constructor(
                 )
             ) {
                 null
-            } else if (!smsRepository.hasPermissions()) {
+            } else if (
+                alertSourcePreferences?.bankSmsEnabled?.value != false &&
+                !smsRepository.hasPermissions()
+            ) {
                 setupImportStore.reconcilePermission(granted = false)
                 null
             } else {
@@ -946,7 +1085,10 @@ class HomeViewModel @Inject constructor(
                 )
             ) {
                 null
-            } else if (!smsRepository.hasPermissions()) {
+            } else if (
+                alertSourcePreferences?.bankSmsEnabled?.value != false &&
+                !smsRepository.hasPermissions()
+            ) {
                 setupImportStore.reconcilePermission(granted = false)
                 null
             } else {
@@ -1056,11 +1198,16 @@ class HomeViewModel @Inject constructor(
 
     fun refreshPermissionHealth() {
         reconcilePreparedModelAvailability()
-        reconcileSmsPermission(smsRepository.hasPermissions())
+        val effectiveSmsGranted =
+            alertSourcePreferences?.bankSmsEnabled?.value == false ||
+                smsRepository.hasPermissions()
+        reconcileSmsPermission(effectiveSmsGranted)
     }
 
     fun onSmsPermissionResult(granted: Boolean) {
-        reconcileSmsPermission(granted)
+        val effectiveGranted =
+            alertSourcePreferences?.bankSmsEnabled?.value == false || granted
+        reconcileSmsPermission(effectiveGranted)
     }
 
     private fun reconcileSmsPermission(granted: Boolean) {
@@ -1090,7 +1237,7 @@ class HomeViewModel @Inject constructor(
             ) return@withSmsOperationStartBoundary
 
             val setup = reconcilePreparedModelAvailability()
-            if (!smsRepository.hasPermissions()) {
+            if (alertSourcePreferences?.bankSmsEnabled?.value != false && !smsRepository.hasPermissions()) {
                 setupImportStore.reconcilePermission(granted = false)
                 return@withSmsOperationStartBoundary
             }
@@ -1132,7 +1279,7 @@ class HomeViewModel @Inject constructor(
                 )
             ) return@withSmsOperationStartBoundary
 
-            if (!smsRepository.hasPermissions()) {
+            if (alertSourcePreferences?.bankSmsEnabled?.value != false && !smsRepository.hasPermissions()) {
                 setupImportStore.reconcilePermission(granted = false)
                 return@withSmsOperationStartBoundary
             }
@@ -1200,7 +1347,7 @@ class HomeViewModel @Inject constructor(
         syncManager.resetState()
     }
 
-    private fun currentSetupTier(): SlmTier {
+    internal fun currentSetupTier(): SlmTier {
         val preparedModel = publishedSetupTier()
         return setupTierForPreparation(
             modelPrepared =

@@ -14,7 +14,7 @@ internal fun SmsAnalysis.canonicalJson(): String = CanonicalAndroidJson.stringif
         .put(
             "metadata",
             JSONObject()
-                .put("analyzer_behavior_version", "pocketfinancer.structural-sms-analyzer/2")
+                .put("analyzer_behavior_version", "pocketfinancer.structural-alert-analyzer/3")
                 .put(
                     "clause_annotations",
                     JSONArray(clauseAnnotations.map(::clauseAnnotationJson))
@@ -26,9 +26,11 @@ internal fun SmsAnalysis.canonicalJson(): String = CanonicalAndroidJson.stringif
                         .mapNotNull { it.clauseId }.distinct().size
                 )
                 .put("currency_context_hash", currencyContextHash)
+                .put("embedded_timestamps", JSONArray(embeddedTimestamps.map(::embeddedTimestampJson)))
                 .put("input_valid", source.isNotBlank())
                 .put("is_outgoing", false)
                 .put("normalized_structural_fingerprint", normalizedStructuralFingerprint)
+                .put("reference_ids", JSONArray(referenceIds.map(::referenceIdJson)))
                 .put(
                     "source_timestamp",
                     JSONObject()
@@ -88,6 +90,18 @@ private fun clauseAnnotationJson(value: SmsClauseAnnotation) = JSONObject()
         })
     )
     .put("states", JSONArray(value.states))
+
+private fun referenceIdJson(value: SmsReferenceId) = JSONObject()
+    .put("evidence", evidenceJson(value.evidence))
+    .put("ref_type", value.refType)
+    .put("value", value.value)
+
+private fun embeddedTimestampJson(value: SmsEmbeddedTimestamp) = JSONObject()
+    .put("epoch_ms", value.epochMs ?: JSONObject.NULL)
+    .put("evidence", evidenceJson(value.evidence))
+    .put("normalized_iso", value.normalizedIso)
+    .put("precision", value.precision)
+    .put("raw_text", value.rawText)
 
 private fun evidenceJson(value: SmsEvidenceSpan) = JSONObject()
     .put("start_char", value.startCodePoint)

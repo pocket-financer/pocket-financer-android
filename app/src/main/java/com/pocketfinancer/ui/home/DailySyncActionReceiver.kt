@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.SmsNotificationHelper
 import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.sms.SmsRepository
@@ -33,6 +34,7 @@ class DailySyncActionReceiver : BroadcastReceiver() {
         fun onboardingRunGenerationStore(): OnboardingRunGenerationStore
         fun setupImportStore(): SetupImportStore
         fun smsRepository(): SmsRepository
+        fun alertSourcePreferences(): AlertSourcePreferences
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -59,6 +61,7 @@ class DailySyncActionReceiver : BroadcastReceiver() {
             onboardingSyncManager = entryPoint.onboardingSyncManager(),
             setupImportStore = entryPoint.setupImportStore(),
             smsRepository = entryPoint.smsRepository(),
+            alertSourcePreferences = entryPoint.alertSourcePreferences(),
             cancelPromptNotification = {
                 SmsNotificationHelper.cancelDailySyncPromptNotification(appContext)
             },
@@ -98,7 +101,8 @@ internal fun handleDailySyncAction(
     setupImportStore: SetupImportStore,
     smsRepository: SmsRepository,
     cancelPromptNotification: () -> Unit,
-    startSyncService: (runId: String) -> Unit
+    startSyncService: (runId: String) -> Unit,
+    alertSourcePreferences: AlertSourcePreferences? = null
 ): Boolean {
     if (action != DailySyncActionReceiver.ACTION_SYNC_NOW) {
         return false
@@ -109,6 +113,7 @@ internal fun handleDailySyncAction(
         return false
     }
 
+    val smsEnabled = alertSourcePreferences?.bankSmsEnabled?.value ?: true
     var shouldCancelStalePrompt = false
     val runId = homeSyncManager.withSmsOperationStartBoundary {
         if (setupImportStore.isLocalFinancialErasePending()) {
@@ -123,7 +128,7 @@ internal fun handleDailySyncAction(
             !manualRecentSyncAvailable(setupImportStore.state.value.status)
         ) {
             null
-        } else if (!smsRepository.hasPermissions()) {
+        } else if (smsEnabled && !smsRepository.hasPermissions()) {
             setupImportStore.reconcilePermission(granted = false)
             null
         } else {

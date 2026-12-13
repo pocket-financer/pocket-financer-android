@@ -73,6 +73,7 @@ internal fun GroundedReviewContent(
         error = state.error,
         padding = padding,
         onResolveGrounded = viewModel::resolveGrounded,
+        onMergeIntoTransaction = viewModel::mergeDuplicateReviewCase,
         onRetry = { viewModel.resolve(SmsReviewAction.RETRY, retryConfiguration = "current") },
         onLookupMatchingAccounts = viewModel::matchingAccountIds,
         onLookupDuplicates = { accountId, direction, minorUnits, currency, occurredAt ->
@@ -97,6 +98,7 @@ internal fun GroundedReviewBody(
     padding: PaddingValues = PaddingValues(0.dp),
     onResolveGrounded: (SmsReviewAction, List<SmsFieldCorrection>) -> Unit,
     onRetry: () -> Unit,
+    onMergeIntoTransaction: (targetTransactionId: String) -> Unit = {},
     onLookupMatchingAccounts: suspend (String) -> List<String> = { emptyList() },
     onLookupDuplicates: suspend (
         accountId: String,
@@ -225,7 +227,7 @@ internal fun GroundedReviewBody(
             else -> null
         },
         secondaryActionLabel = if (isPossibleDuplicate) "Dismiss as duplicate" else "Not a Transaction",
-        primaryActionLabel = if (isPossibleDuplicate) "Confirm as separate transaction" else "Save Grounded Entry",
+        primaryActionLabel = if (isPossibleDuplicate) "Save as Separate" else "Save Grounded Entry",
         canSubmit = canConfirm,
         onDraftChange = { draft = it },
         onSecondaryAction = {
@@ -243,7 +245,9 @@ internal fun GroundedReviewBody(
             } else if (isPossibleDuplicate) {
                 PossibleDuplicateBanner(
                     matches = liveDuplicateMatches,
-                    fallbackCurrency = draft.currencyCode
+                    fallbackCurrency = draft.currencyCode,
+                    isBusy = loading,
+                    onMergeIntoTransaction = onMergeIntoTransaction
                 )
             }
             if (isAmbiguousAccount && ambiguousAccounts.isNotEmpty()) {
@@ -373,7 +377,9 @@ private fun DuplicateBlockedBanner() {
 @Composable
 private fun PossibleDuplicateBanner(
     matches: List<DuplicateWindowTransactionSummary>,
-    fallbackCurrency: String
+    fallbackCurrency: String,
+    isBusy: Boolean = false,
+    onMergeIntoTransaction: (targetTransactionId: String) -> Unit = {}
 ) {
     val colors = PocketFinancerTheme.colors
     Surface(
@@ -391,13 +397,13 @@ private fun PossibleDuplicateBanner(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Possible duplicate within 5 minutes",
+                text = "Possible cross-source or delayed duplicate",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.amber
             )
             Text(
-                text = "A similar transaction was saved within 5 minutes. Confirm only if this is a separate transaction, or dismiss it as a duplicate.",
+                text = "A similar transaction was already saved. Merge both alerts into that entry, or choose Save as Separate below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkPrimary
             )
@@ -420,48 +426,73 @@ private fun PossibleDuplicateBanner(
                         shadowElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = match.merchant,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.inkPrimary
+                                    )
+                                    val timeText = DateFormat.getTimeInstance(DateFormat.SHORT)
+                                        .format(Date(match.occurredAtEpochMs))
+                                    Text(
+                                        text = "${match.direction.replaceFirstChar(Char::uppercase)} · " +
+                                            "${match.accountLabel ?: "Local account"} · $timeText",
+                                        style = AppTypography.timestamp,
+                                        color = colors.inkMuted
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                val formatted = if (match.amountMinorUnits != null && !match.currencyCode.isNullOrBlank()) {
+                                    CurrencyFormatter.formatMinorUnits(
+                                        minorUnits = match.amountMinorUnits!!,
+                                        currencyCode = match.currencyCode,
+                                        fallbackCurrency = fallbackCurrency
+                                    )
+                                } else {
+                                    CurrencyFormatter.formatAmount(
+                                        amount = match.legacyAmount,
+                                        currencyCode = match.currencyCode ?: fallbackCurrency,
+                                        fallbackCurrency = fallbackCurrency
+                                    )
+                                }
                                 Text(
-                                    text = match.merchant,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = formatted,
+                                    style = AppTypography.amountCompact,
                                     color = colors.inkPrimary
                                 )
-                                val timeText = DateFormat.getTimeInstance(DateFormat.SHORT)
-                                    .format(Date(match.occurredAtEpochMs))
+                            }
+                            OutlinedButton(
+                                onClick = { onMergeIntoTransaction(match.transactionId) },
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("review_merge_duplicate_${match.transactionId}"),
+                                shape = RoundedCornerShape(DirectionBRadii.chip),
+                                border = BorderStroke(DirectionBRadii.hairline, colors.inkPrimary),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = colors.inkPrimary
+                                )
+                            ) {
                                 Text(
-                                    text = "${match.direction.replaceFirstChar(Char::uppercase)} · " +
-                                        "${match.accountLabel ?: "Local account"} · $timeText",
-                                    style = AppTypography.timestamp,
-                                    color = colors.inkMuted
+                                    text = "Same Transaction (Merge)",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    )
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
-                            val formatted = if (match.amountMinorUnits != null && !match.currencyCode.isNullOrBlank()) {
-                                CurrencyFormatter.formatMinorUnits(
-                                    minorUnits = match.amountMinorUnits!!,
-                                    currencyCode = match.currencyCode,
-                                    fallbackCurrency = fallbackCurrency
-                                )
-                            } else {
-                                CurrencyFormatter.formatAmount(
-                                    amount = match.legacyAmount,
-                                    currencyCode = match.currencyCode ?: fallbackCurrency,
-                                    fallbackCurrency = fallbackCurrency
-                                )
-                            }
-                            Text(
-                                text = formatted,
-                                style = AppTypography.amountCompact,
-                                color = colors.inkPrimary
-                            )
                         }
                     }
                 }

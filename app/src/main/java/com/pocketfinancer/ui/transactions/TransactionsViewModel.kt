@@ -15,6 +15,7 @@ import com.pocketfinancer.data.repository.SmsReviewInboxItem
 import com.pocketfinancer.data.repository.SmsReviewRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.inference.SlmRuntimeOwner
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivity
 import com.pocketfinancer.pipeline.AutomaticSmsProcessingActivityStore
 import com.pocketfinancer.pipeline.sms.SmsContractAssets
@@ -97,6 +98,7 @@ class TransactionsViewModel private constructor(
     private val processingConfigurationRepository: ProcessingConfigurationRepository?,
     private val setupImportStore: SetupImportStore?,
     private val smsRepository: SmsRepository?,
+    private val alertSourcePreferences: AlertSourcePreferences? = null,
     @Suppress("UNUSED_PARAMETER") unusedMarker: Boolean
 ) : ViewModel() {
 
@@ -112,7 +114,8 @@ class TransactionsViewModel private constructor(
         smsReviewRepository: SmsReviewRepository,
         processingConfigurationRepository: ProcessingConfigurationRepository,
         setupImportStore: SetupImportStore,
-        smsRepository: SmsRepository
+        smsRepository: SmsRepository,
+        alertSourcePreferences: AlertSourcePreferences
     ) : this(
         context = context,
         transactionRepository = transactionRepository,
@@ -125,6 +128,7 @@ class TransactionsViewModel private constructor(
         processingConfigurationRepository = processingConfigurationRepository,
         setupImportStore = setupImportStore,
         smsRepository = smsRepository,
+        alertSourcePreferences = alertSourcePreferences,
         unusedMarker = false
     )
 
@@ -375,7 +379,11 @@ class TransactionsViewModel private constructor(
                     !manualRecentSyncAvailable(setupImportStore.state.value.status))
             ) {
                 null
-            } else if (smsRepository != null && !smsRepository.hasPermissions()) {
+            } else if (
+                alertSourcePreferences?.bankSmsEnabled?.value != false &&
+                smsRepository != null &&
+                !smsRepository.hasPermissions()
+            ) {
                 setupImportStore?.reconcilePermission(granted = false)
                 null
             } else {
@@ -522,6 +530,53 @@ class TransactionsViewModel private constructor(
                 _selectedTransaction.value = null
             }
             onResult(deleted)
+        }
+    }
+
+    fun saveManualTransaction(
+        amountMinorUnits: Long,
+        currencyCode: String,
+        type: TransactionType,
+        counterparty: String,
+        selectedAccountId: String?,
+        newAccountName: String,
+        occurredAtEpochMs: Long,
+        note: String,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val outcome = runCatching {
+                withLedgerEditAdmission(appFlowCoordinator) {
+                    val accountId = if (!selectedAccountId.isNullOrBlank()) {
+                        selectedAccountId
+                    } else {
+                        val trimmedName = newAccountName.trim().ifEmpty { "Cash / Manual" }
+                        accountRepository.createAccount(
+                            name = trimmedName,
+                            bank = trimmedName,
+                            accountKind = "manual",
+                            type = "manual"
+                        ).id
+                    }
+                    transactionRepository.insertManualTransaction(
+                        amountMinorUnits = amountMinorUnits,
+                        currencyCode = currencyCode,
+                        type = type,
+                        counterparty = counterparty,
+                        accountId = accountId,
+                        occurredAtEpochMs = occurredAtEpochMs,
+                        note = note
+                    )
+                } ?: error("Ledger is busy. Try again in a moment.")
+            }
+            if (outcome.isSuccess) {
+                onResult(true, null)
+            } else {
+                onResult(
+                    false,
+                    outcome.exceptionOrNull()?.message ?: "Could not save manual entry."
+                )
+            }
         }
     }
 

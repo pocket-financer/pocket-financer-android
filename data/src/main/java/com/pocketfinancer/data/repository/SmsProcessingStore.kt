@@ -13,6 +13,7 @@ import com.pocketfinancer.data.db.entity.SmsReviewCaseEntity
 import com.pocketfinancer.data.db.entity.SmsReviewCaseV2ExtensionEntity
 import com.pocketfinancer.data.db.entity.SmsSelectorAttemptEntity
 import com.pocketfinancer.data.db.entity.TransactionEntity
+import com.pocketfinancer.data.db.entity.TransactionLinkedSourceEntity
 import com.pocketfinancer.data.db.entity.TransactionRevisionEntity
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,7 +51,11 @@ data class SmsSourceEvidence(
     val sourceFingerprint: String,
     val sourceTimestamp: Long?,
     val admittedAt: Long,
-    val deletionEpoch: Long
+    val deletionEpoch: Long,
+    val sourceChannel: String = "sms",
+    val sourceConnector: String = "android_sms",
+    val sourceAppPackage: String? = null,
+    val sourceAppDisplayName: String? = null
 )
 
 data class SmsReviewRetryContext(
@@ -300,6 +305,16 @@ class SmsProcessingStore @Inject constructor(
             }
             return@withTransaction DISPOSITION_ALREADY_SAVED
         }
+        val linkedMatch = database.transactionLinkedSourceDao().findBySourceIdentity(
+            connector = source.sourceConnector,
+            messageId = source.sourceMessageId,
+            providerMessageId = source.sourceProviderMessageId,
+            fingerprint = source.sourceFingerprint,
+            alternateFingerprint = source.sourceAlternateFingerprint
+        )
+        if (linkedMatch != null) {
+            return@withTransaction DISPOSITION_ALREADY_SAVED
+        }
         if (stored == null) return@withTransaction DISPOSITION_PROCESS
         if (stored.retentionState in TOMBSTONE_RETENTION_STATES) {
             return@withTransaction DISPOSITION_TOMBSTONED
@@ -367,7 +382,11 @@ class SmsProcessingStore @Inject constructor(
             source.sourceFingerprint,
             source.sourceTimestamp,
             source.admittedAt,
-            source.deletionEpoch
+            source.deletionEpoch,
+            source.sourceChannel,
+            source.sourceConnector,
+            source.sourceAppPackage,
+            source.sourceAppDisplayName
         )
     }
 
@@ -829,6 +848,29 @@ class SmsProcessingStore @Inject constructor(
                 createdAt = now
             )
         )
+        database.transactionLinkedSourceDao().insertIgnore(
+            TransactionLinkedSourceEntity(
+                id = UUID.randomUUID().toString(),
+                transactionId = transactionId,
+                sourceId = source.id,
+                operationId = operation.id,
+                stableEventId = operation.stableEventId,
+                sourceChannel = source.sourceChannel,
+                sourceConnector = source.sourceConnector,
+                sourceMessageId = source.sourceMessageId,
+                sourceProviderMessageId = source.sourceProviderMessageId,
+                sourceFingerprint = source.sourceFingerprint,
+                sourceAlternateFingerprint = source.sourceAlternateFingerprint,
+                sourceAppPackage = source.sourceAppPackage,
+                sourceAppDisplayName = source.sourceAppDisplayName,
+                sourceTitle = source.sourceTitle,
+                sender = source.sender,
+                rawMessage = source.rawMessage,
+                occurredAt = input.occurredAtEpochMs,
+                linkedAt = now,
+                linkReason = "primary"
+            )
+        )
         check(dao.getReconstructedResult(operation.id) == null) {
             "Processing result was already recorded before automatic persistence"
         }
@@ -880,6 +922,294 @@ class SmsProcessingStore @Inject constructor(
         SmsAutomaticPersistenceReceipt(transactionId, revisionId)
     }
 
+    /**
+     * Evaluates the 4-signal cross-source deduplication policy for an incoming valid
+     * posted extraction before deciding whether to merge, route to review, or persist
+     * as a distinct transaction.
+     */
+    suspend fun evaluateCrossSourceMerge(
+        sourceId: String,
+        amountMinorUnits: Long,
+        currency: String,
+        direction: String,
+        counterparty: String?,
+        accountId: String,
+        occurredAtEpochMs: Long,
+        referenceIds: Set<String> = emptySet(),
+        embeddedTimestampsEpochMs: List<Long> = emptyList()
+    ): CrossSourceMerger.Decision {
+        val source = dao.getSource(sourceId) ?: return CrossSourceMerger.Decision.Distinct
+        val incomingAccount = database.accountDao().getById(accountId)
+        val incomingEvent = CrossSourceMerger.IncomingEvent(
+            sourceId = source.id,
+            sourceChannel = source.sourceChannel,
+            sourceConnector = source.sourceConnector,
+            sourceAppPackage = source.sourceAppPackage,
+            amountMinorUnits = amountMinorUnits,
+            currency = currency.uppercase(),
+            direction = direction,
+            counterparty = counterparty,
+            accountId = accountId,
+            accountKind = incomingAccount?.accountKind ?: GroundedAccountResolver.ACCOUNT_KIND_BANK_ACCOUNT,
+            occurredAtEpochMs = occurredAtEpochMs,
+            referenceIds = referenceIds,
+            embeddedTimestampsEpochMs = embeddedTimestampsEpochMs
+        )
+        val rawCandidates = database.transactionDao().findCrossSourceCandidates(
+            direction = direction,
+            minorUnits = amountMinorUnits,
+            currency = currency.uppercase(),
+            occurredAtEpochMs = occurredAtEpochMs,
+            windowMs = CrossSourceMerger.CROSS_SOURCE_UTR_WINDOW_MS,
+            excludeSourceId = source.id
+        )
+        if (rawCandidates.isEmpty()) return CrossSourceMerger.Decision.Distinct
+
+        val linkedDao = database.transactionLinkedSourceDao()
+        val accountsById = database.accountDao().getAllOnce().associateBy { it.id }
+        val candidates = rawCandidates.map { tx ->
+            val linked = linkedDao.getForTransaction(tx.id)
+            val slots = if (linked.isNotEmpty()) {
+                linked.map { link ->
+                    val refs = link.operationId?.let { opId ->
+                        extractAnalysisReferenceIds(dao.getAnalysis(opId)?.canonicalJson)
+                    } ?: extractFallbackReferenceIds(link.rawMessage)
+                    CrossSourceMerger.CandidateSourceSlot(
+                        sourceChannel = link.sourceChannel,
+                        sourceConnector = link.sourceConnector,
+                        sourceAppPackage = link.sourceAppPackage,
+                        referenceIds = refs
+                    )
+                }
+            } else {
+                val txSource = tx.sourceId?.let { dao.getSource(it) }
+                val opId = database.transactionRevisionDao().getCurrent(tx.id)?.operationId
+                val refs = opId?.let { extractAnalysisReferenceIds(dao.getAnalysis(it)?.canonicalJson) }
+                    ?: extractFallbackReferenceIds(tx.rawMessage)
+                listOf(
+                    CrossSourceMerger.CandidateSourceSlot(
+                        sourceChannel = txSource?.sourceChannel ?: "sms",
+                        sourceConnector = tx.sourceConnector,
+                        sourceAppPackage = txSource?.sourceAppPackage,
+                        referenceIds = refs
+                    )
+                )
+            }
+            CrossSourceMerger.CandidateTransaction(
+                transactionId = tx.id,
+                amountMinorUnits = tx.exactMinorUnits ?: 0L,
+                currency = tx.currencyCode ?: currency.uppercase(),
+                direction = tx.type,
+                counterparty = tx.merchant,
+                accountId = tx.accountId,
+                accountKind = accountsById[tx.accountId]?.accountKind
+                    ?: GroundedAccountResolver.ACCOUNT_KIND_BANK_ACCOUNT,
+                occurredAtEpochMs = tx.date,
+                isEdited = tx.isEdited,
+                slots = slots
+            )
+        }
+        return CrossSourceMerger.evaluate(incomingEvent, candidates)
+    }
+
+    /**
+     * Atomically attaches a companion source to an existing [targetTransactionId],
+     * upgrading `payment_app` -> `bank_account|card|vpa` or enriching missing
+     * counterparty ONLY when the target transaction has not been human-edited.
+     */
+    suspend fun mergeIntoExistingTransaction(
+        claim: SmsOperationClaim,
+        targetTransactionId: String,
+        linkReason: String,
+        input: SmsAutomaticTransactionInput,
+        upgradeAccount: Boolean,
+        enrichCounterparty: String?,
+        now: Long
+    ): SmsAutomaticPersistenceReceipt = database.withTransaction {
+        val operation = requireOwned(claim, now)
+        val source = dao.getSource(operation.sourceId)
+            ?: throw SmsProcessingStoreException("Admitted SMS source not found")
+        val targetTx = database.transactionDao().getById(targetTransactionId)
+            ?: throw SmsProcessingStoreException("Target transaction for cross-source merge disappeared")
+        val linkedDao = database.transactionLinkedSourceDao()
+
+        // Ensure primary evidence row exists before attaching companion evidence.
+        if (linkedDao.getForTransaction(targetTx.id).isEmpty()) {
+            val primarySourceId = targetTx.sourceId ?: "primary_${targetTx.id}"
+            val primaryAdmitted = targetTx.sourceId?.let { dao.getSource(it) }
+            val primaryOpId = database.transactionRevisionDao().getCurrent(targetTx.id)?.operationId
+            linkedDao.insertIgnore(
+                TransactionLinkedSourceEntity(
+                    id = UUID.randomUUID().toString(),
+                    transactionId = targetTx.id,
+                    sourceId = primarySourceId,
+                    operationId = primaryOpId,
+                    stableEventId = targetTx.sourceEventId ?: targetTx.id,
+                    sourceChannel = primaryAdmitted?.sourceChannel ?: "sms",
+                    sourceConnector = targetTx.sourceConnector,
+                    sourceMessageId = targetTx.sourceMessageId,
+                    sourceProviderMessageId = targetTx.sourceProviderMessageId,
+                    sourceFingerprint = targetTx.sourceFingerprint,
+                    sourceAlternateFingerprint = targetTx.sourceAlternateFingerprint,
+                    sourceAppPackage = primaryAdmitted?.sourceAppPackage,
+                    sourceAppDisplayName = primaryAdmitted?.sourceAppDisplayName,
+                    sourceTitle = primaryAdmitted?.sourceTitle,
+                    sender = targetTx.sender,
+                    rawMessage = targetTx.rawMessage,
+                    occurredAt = targetTx.date,
+                    linkedAt = targetTx.createdAt,
+                    linkReason = "primary"
+                )
+            )
+        }
+
+        linkedDao.insertIgnore(
+            TransactionLinkedSourceEntity(
+                id = UUID.randomUUID().toString(),
+                transactionId = targetTx.id,
+                sourceId = source.id,
+                operationId = operation.id,
+                stableEventId = operation.stableEventId,
+                sourceChannel = source.sourceChannel,
+                sourceConnector = source.sourceConnector,
+                sourceMessageId = source.sourceMessageId,
+                sourceProviderMessageId = source.sourceProviderMessageId,
+                sourceFingerprint = source.sourceFingerprint,
+                sourceAlternateFingerprint = source.sourceAlternateFingerprint,
+                sourceAppPackage = source.sourceAppPackage,
+                sourceAppDisplayName = source.sourceAppDisplayName,
+                sourceTitle = source.sourceTitle,
+                sender = source.sender,
+                rawMessage = source.rawMessage,
+                occurredAt = input.occurredAtEpochMs,
+                linkedAt = now,
+                linkReason = linkReason
+            )
+        )
+
+        var activeRevisionId = targetTx.currentRevisionId ?: UUID.randomUUID().toString()
+        // Respect human-edited field lock: never overwrite merchant or account if isEdited == true.
+        if (!targetTx.isEdited && (upgradeAccount || !enrichCounterparty.isNullOrBlank())) {
+            val newAccountId = if (upgradeAccount) input.accountId else targetTx.accountId
+            val newMerchant = if (!enrichCounterparty.isNullOrBlank()) enrichCounterparty else targetTx.merchant
+            if (newAccountId != targetTx.accountId || newMerchant != targetTx.merchant) {
+                val revisionDao = database.transactionRevisionDao()
+                val history = revisionDao.getHistory(targetTx.id)
+                val currentRev = history.singleOrNull { it.isCurrentProjection }
+                val nextRevNum = (history.maxOfOrNull { it.revision } ?: -1) + 1
+                val newRevId = UUID.randomUUID().toString()
+                revisionDao.clearCurrentProjection(targetTx.id)
+                revisionDao.insertRevision(
+                    TransactionRevisionEntity(
+                        id = newRevId,
+                        transactionId = targetTx.id,
+                        sourceId = source.id,
+                        stableEventId = operation.stableEventId,
+                        revision = nextRevNum,
+                        previousRevisionId = currentRev?.id ?: targetTx.currentRevisionId,
+                        operationId = operation.id,
+                        feedbackActionId = null,
+                        exactMinorUnits = targetTx.exactMinorUnits,
+                        currencyCode = targetTx.currencyCode,
+                        currencyScale = targetTx.currencyScale,
+                        direction = targetTx.type,
+                        merchant = newMerchant,
+                        accountId = newAccountId,
+                        occurredAt = targetTx.date,
+                        provenance = "cross_source_enrichment_$linkReason",
+                        isCurrentProjection = true,
+                        createdAt = now
+                    )
+                )
+                database.transactionDao().update(
+                    targetTx.copy(
+                        accountId = newAccountId,
+                        merchant = newMerchant,
+                        currentRevisionId = newRevId,
+                        updatedAt = now
+                    )
+                )
+                activeRevisionId = newRevId
+            }
+        }
+
+        if (dao.getReconstructedResult(operation.id) == null) {
+            dao.insertReconstructedResult(
+                SmsReconstructedResultEntity(
+                    id = UUID.randomUUID().toString(),
+                    operationId = operation.id,
+                    contractVersion = "pocketfinancer.processing-result/3",
+                    recognitionDecision = "posted",
+                    semanticResultJson = input.processingResultJson,
+                    transactionFingerprint = input.transactionFingerprint,
+                    createdAt = now
+                )
+            )
+        }
+        if (dao.getPersistenceDecision(operation.id) == null) {
+            dao.insertPersistenceDecision(
+                SmsPersistenceDecisionEntity(
+                    id = UUID.randomUUID().toString(),
+                    operationId = operation.id,
+                    result = "merged",
+                    primaryReason = linkReason,
+                    checksJson = input.checksJson,
+                    accountResolutionJson = input.accountResolutionJson,
+                    rolloutMode = "automatic",
+                    createdAt = now
+                )
+            )
+        }
+        dao.closeOpenReviewCasesForSource(
+            sourceId = operation.sourceId,
+            operationId = operation.id,
+            newState = "resolved_automatic",
+            now = now
+        )
+        val receiptJson = "{" +
+            "\"merged_into_transaction_id\":${JSONObject.quote(targetTx.id)}," +
+            "\"link_reason\":${JSONObject.quote(linkReason)}," +
+            "\"revision_id\":${JSONObject.quote(activeRevisionId)}," +
+            "\"transaction_ids\":[${JSONObject.quote(targetTx.id)}]}"
+        check(
+            dao.settlePersisted(
+                operation.id,
+                claim.ownerToken,
+                claim.ownerGeneration,
+                receiptJson,
+                now
+            ) == 1
+        ) { "SMS operation lost ownership before cross-source merge settlement" }
+        SmsAutomaticPersistenceReceipt(targetTx.id, activeRevisionId)
+    }
+
+    private fun extractAnalysisReferenceIds(canonicalJson: String?): Set<String> {
+        if (canonicalJson.isNullOrBlank()) return emptySet()
+        return runCatching {
+            val obj = JSONObject(canonicalJson)
+            val arr = obj.optJSONArray("reference_ids") ?: return emptySet()
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    val item = arr.opt(i)
+                    val value = when (item) {
+                        is JSONObject -> item.optString("value").ifBlank { item.optString("reference") }
+                        is String -> item
+                        else -> ""
+                    }
+                    if (value.isNotBlank()) add(value)
+                }
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    private fun extractFallbackReferenceIds(rawText: String): Set<String> {
+        if (rawText.isBlank()) return emptySet()
+        return Regex("""\b\d{12}\b""")
+            .findAll(rawText)
+            .map { it.value }
+            .toSet()
+    }
+
     suspend fun retainForReview(
         claim: SmsOperationClaim,
         reasons: List<String>,
@@ -913,7 +1243,7 @@ class SmsProcessingStore @Inject constructor(
             ).also { check(dao.updateReviewCase(it) == 1) }
             else -> existing
         }
-        if (operation.contractReleaseId == UNIFIED_RELEASE_ID &&
+        if (operation.contractReleaseId in SUPPORTED_RELEASE_IDS &&
             reviewCase.currentOperationId == operation.id) {
             val evidence = v2Evidence ?: SmsReviewV2Evidence(
                 furthestStage = stageForState(operation.state),
@@ -1082,7 +1412,7 @@ class SmsProcessingStore @Inject constructor(
 
     private suspend fun reusableOpenReview(
         operation: SmsProcessingOperationEntity
-    ): SmsReviewCaseEntity? = if (operation.contractReleaseId == UNIFIED_RELEASE_ID) {
+    ): SmsReviewCaseEntity? = if (operation.contractReleaseId in SUPPORTED_RELEASE_IDS) {
         dao.getUneditedOpenReviewCaseForSource(operation.sourceId)
     } else {
         null
@@ -1111,7 +1441,7 @@ class SmsProcessingStore @Inject constructor(
         operation: SmsProcessingOperationEntity,
         now: Long
     ) {
-        if (operation.contractReleaseId != UNIFIED_RELEASE_ID) return
+        if (operation.contractReleaseId !in SUPPORTED_RELEASE_IDS) return
         dao.upsertReviewCaseV2Extension(
             SmsReviewCaseV2ExtensionEntity(
                 reviewCaseId = reviewCaseId,
@@ -1168,6 +1498,8 @@ class SmsProcessingStore @Inject constructor(
             RETENTION_TOMBSTONED_REJECTED
         )
         private const val UNIFIED_RELEASE_ID = "pocketfinancer.sms-pipeline/1"
+        private const val ALERT_V2_RELEASE_ID = "pocketfinancer.alert-pipeline/2"
+        val SUPPORTED_RELEASE_IDS = setOf(UNIFIED_RELEASE_ID, ALERT_V2_RELEASE_ID)
         private val SHA256_REGEX = Regex("[0-9a-f]{64}")
         private val TRACE_STAGES = setOf(
             "admission",

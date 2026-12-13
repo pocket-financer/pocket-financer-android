@@ -336,61 +336,143 @@ fun VerifiedLedgerReceiptContent(
                 }
             }
 
-            // ── Separate Local Evidence Card ──
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // ── Separate Local Evidence Card(s) ──
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val linkedSources = transaction.linkedSources
                 Text(
-                    text = "SOURCE SMS · LOCAL EVIDENCE",
+                    text = if (linkedSources.size > 1) {
+                        "LINKED SOURCES (${linkedSources.size}) · LOCAL EVIDENCE"
+                    } else {
+                        "SOURCE ALERT · LOCAL EVIDENCE"
+                    },
                     color = colors.inkMuted,
                     style = AppTypography.eyebrow,
                     modifier = Modifier.padding(horizontal = 2.dp)
                 )
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("receipt-source-evidence-card"),
-                    color = colors.surface,
-                    shape = RoundedCornerShape(DirectionBRadii.card),
-                    border = BorderStroke(DirectionBRadii.hairline, colors.rule),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
+
+                if (linkedSources.isNotEmpty()) {
+                    linkedSources.forEachIndexed { idx, linked ->
+                        val channelLabel = formatReceiptChannelLabel(
+                            channel = linked.sourceChannel,
+                            appDisplayName = linked.sourceAppDisplayName,
+                            sender = linked.sender
+                        )
+                        val linkedTime = remember(linked.occurredAt) {
+                            Instant.ofEpochMilli(linked.occurredAt)
+                                .atZone(ZoneId.systemDefault())
+                                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd · HH:mm", Locale.US))
+                        }
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(colors.surfaceRecessed)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag(
+                                    if (idx == 0) {
+                                        "receipt-source-evidence-card"
+                                    } else {
+                                        "receipt-linked-source-$idx"
+                                    }
+                                ),
+                            color = colors.surface,
+                            shape = RoundedCornerShape(DirectionBRadii.card),
+                            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp
                         ) {
-                            Text(
-                                text = "from",
-                                color = colors.inkMuted,
-                                style = AppTypography.timestamp
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.surfaceRecessed)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = channelLabel,
+                                        color = colors.inkPrimary,
+                                        style = AppTypography.eyebrowBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = linkedTime,
+                                        color = colors.inkMuted,
+                                        style = AppTypography.timestamp,
+                                        maxLines = 1
+                                    )
+                                }
+                                HorizontalDivider(
+                                    thickness = DirectionBRadii.hairline,
+                                    color = colors.rule
+                                )
+                                Text(
+                                    text = linked.rawMessage.ifBlank {
+                                        if (linked.sourceChannel == "manual") {
+                                            "Manually added entry stored on this device."
+                                        } else {
+                                            "Source body was not retained for this alert."
+                                        }
+                                    },
+                                    color = colors.inkPrimary,
+                                    style = AppTypography.monoBody.copy(
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp
+                                    ),
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("receipt-source-evidence-card"),
+                        color = colors.surface,
+                        shape = RoundedCornerShape(DirectionBRadii.card),
+                        border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surfaceRecessed)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = formatReceiptChannelLabel(
+                                        channel = transaction.sourceChannel,
+                                        appDisplayName = null,
+                                        sender = transaction.sender
+                                    ),
+                                    color = colors.inkPrimary,
+                                    style = AppTypography.eyebrowBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            HorizontalDivider(
+                                thickness = DirectionBRadii.hairline,
+                                color = colors.rule
                             )
                             Text(
-                                text = transaction.sender.ifBlank { "Unknown sender" },
+                                text = transaction.rawMessage.ifBlank {
+                                    "Source alert body was not retained for this transaction."
+                                },
                                 color = colors.inkPrimary,
-                                style = AppTypography.eyebrowBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                style = AppTypography.monoBody.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp
+                                ),
+                                modifier = Modifier.padding(14.dp)
                             )
                         }
-                        HorizontalDivider(
-                            thickness = DirectionBRadii.hairline,
-                            color = colors.rule
-                        )
-                        Text(
-                            text = transaction.rawMessage.ifBlank {
-                                "Source SMS body was not retained for this transaction."
-                            },
-                            color = colors.inkPrimary,
-                            style = AppTypography.monoBody.copy(
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp
-                            ),
-                            modifier = Modifier.padding(14.dp)
-                        )
                     }
                 }
             }
@@ -455,5 +537,28 @@ private fun ReceiptMetaRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+internal fun formatReceiptChannelLabel(
+    channel: String?,
+    appDisplayName: String?,
+    sender: String
+): String {
+    val cleanSender = sender.trim()
+    val cleanApp = appDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+    return when (channel?.trim()?.lowercase(Locale.ROOT)) {
+        "android_notification" -> {
+            val label = cleanApp ?: cleanSender.ifBlank { "App" }
+            "App Notification · $label"
+        }
+        "email_notification" -> {
+            val label = cleanApp ?: cleanSender.ifBlank { "Email" }
+            "Email Alert · $label"
+        }
+        "manual" -> "Manual Entry"
+        else -> {
+            if (cleanSender.isNotBlank()) "Bank SMS · $cleanSender" else "Bank SMS · Local"
+        }
     }
 }

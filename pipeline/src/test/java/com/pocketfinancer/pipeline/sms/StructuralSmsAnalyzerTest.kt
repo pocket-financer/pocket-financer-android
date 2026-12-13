@@ -129,7 +129,7 @@ class StructuralSmsAnalyzerTest {
         assertEquals("INR", json.getString("primary_currency"))
         assertEquals("core-en+india", json.getString("profile_id"))
         assertEquals(
-            "pocketfinancer.structural-sms-analyzer/2",
+            "pocketfinancer.structural-alert-analyzer/3",
             json.getJSONObject("metadata").getString("analyzer_behavior_version")
         )
         assertTrue(json.getJSONObject("metadata").getBoolean("input_valid"))

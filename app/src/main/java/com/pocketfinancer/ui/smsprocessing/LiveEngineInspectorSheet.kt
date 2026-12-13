@@ -338,9 +338,18 @@ fun resolveActiveLiveEngineSummary(
             else -> "Persisting"
         }
         val sourceItem = activeItem?.takeIf { it.hasDiagnosticSourceEvidence() }
+        val provenanceLabel = if (sourceItem != null) {
+            formatAlertProvenanceLabel(
+                channel = sourceItem.sourceChannel,
+                appDisplayName = sourceItem.sourceAppDisplayName,
+                sender = sourceItem.sender
+            )
+        } else {
+            "Local engine"
+        }
         return LiveEngineActiveSummary(
             target = runId?.let { SmsProcessingTarget.ManualRecent(it, activeItem?.id) },
-            senderLabel = sourceItem?.sender?.ifBlank { "Unknown sender" } ?: "Local engine",
+            senderLabel = provenanceLabel,
             bodySnippet = sourceItem?.body,
             position = position,
             total = total,
@@ -918,7 +927,7 @@ private fun InspectorSourceCard(
                             style = AppTypography.eyebrow
                         )
                         Text(
-                            text = "SMS $position/$total",
+                            text = "ALERT $position/$total",
                             color = colors.inkMuted,
                             style = AppTypography.timestamp
                         )
@@ -955,7 +964,7 @@ private fun InspectorSourceCard(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "SMS $position/$total",
+                                    text = "ALERT $position/$total",
                                     color = colors.inkMuted,
                                     style = AppTypography.timestamp,
                                     maxLines = 1
@@ -980,7 +989,7 @@ private fun InspectorSourceCard(
                                     style = AppTypography.eyebrow
                                 )
                                 Text(
-                                    text = "SMS $position/$total",
+                                    text = "ALERT $position/$total",
                                     color = colors.inkMuted,
                                     style = AppTypography.timestamp
                                 )

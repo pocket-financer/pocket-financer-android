@@ -264,4 +264,23 @@ interface TransactionDao {
         includeLegacyNullCurrency: Int = 1,
         scaleFactor: Double = 100.0
     ): List<TransactionEntity>
+    @Query(
+        """
+        SELECT tx.* FROM transactions AS tx
+        WHERE tx.type = :direction
+          AND tx.exactMinorUnits = :minorUnits
+          AND tx.currencyCode = :currency
+          AND ABS(tx.date - :occurredAtEpochMs) <= :windowMs
+          AND (:excludeSourceId IS NULL OR tx.sourceId IS NULL OR tx.sourceId != :excludeSourceId)
+        ORDER BY ABS(tx.date - :occurredAtEpochMs) ASC, tx.createdAt DESC
+        """
+    )
+    suspend fun findCrossSourceCandidates(
+        direction: String,
+        minorUnits: Long,
+        currency: String,
+        occurredAtEpochMs: Long,
+        windowMs: Long,
+        excludeSourceId: String?
+    ): List<TransactionEntity>
 }

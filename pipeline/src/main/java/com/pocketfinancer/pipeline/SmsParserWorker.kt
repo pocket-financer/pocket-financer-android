@@ -354,7 +354,14 @@ class SmsParserWorker(
                     sms = sms,
                     observer = automaticActivity,
                     trigger = "realtime",
-                    admittedSourceId = candidate.candidateKey
+                    admittedSourceId = candidate.candidateKey,
+                    sourceMetadata = PipelineService.AlertSourceMetadata(
+                        sourceChannel = candidate.sourceChannel,
+                        sourceAppPackage = candidate.sourceAppPackage,
+                        sourceAppDisplayName = candidate.sourceAppDisplayName,
+                        sourceTitle = candidate.sourceTitle,
+                        overrideIdentity = candidate.sourceIdentity
+                    )
                 )
         ) {
                 is PipelineService.ProcessingResult.Saved -> {
@@ -672,12 +679,29 @@ class SmsWorkSchedulerImpl @Inject internal constructor(
     @ApplicationContext private val context: Context,
     private val admissionGate: SmsWorkAdmissionGate,
     private val ingestionRepository: SmsIngestionRepository,
-    private val automaticProcessingPreferences: AutomaticProcessingPreferences
+    private val automaticProcessingPreferences: AutomaticProcessingPreferences,
+    private val alertSourcePreferences: AlertSourcePreferences?
 ) : SmsWorkScheduler {
+    internal constructor(
+        context: Context,
+        admissionGate: SmsWorkAdmissionGate,
+        ingestionRepository: SmsIngestionRepository,
+        automaticProcessingPreferences: AutomaticProcessingPreferences
+    ) : this(
+        context = context,
+        admissionGate = admissionGate,
+        ingestionRepository = ingestionRepository,
+        automaticProcessingPreferences = automaticProcessingPreferences,
+        alertSourcePreferences = null
+    )
+
     override suspend fun scheduleSmsParsing(
         message: SmsReader.SmsMessage
-    ): SmsScheduleResult =
-        automaticProcessingPreferences.withConsistencyBoundary { enabled ->
+    ): SmsScheduleResult {
+        if (alertSourcePreferences?.bankSmsEnabled?.value == false) {
+            return SmsScheduleResult.AUTOMATIC_DISABLED
+        }
+        return automaticProcessingPreferences.withConsistencyBoundary { enabled ->
             if (!enabled) {
                 discardPendingAutomaticCandidatesAndNotifications(
                     context = context,
@@ -713,6 +737,7 @@ class SmsWorkSchedulerImpl @Inject internal constructor(
             }
             SmsScheduleResult.SCHEDULED
         }
+    }
 
     override suspend fun reconcilePendingAutomaticWork() {
         val candidateKeys =

@@ -12,7 +12,7 @@ class SmsPrefilterTest {
         val root = JSONObject(stream.bufferedReader(Charsets.UTF_8).use { it.readText() })
         assertEquals(SmsPrefilter.POLICY_ID, root.getString("policy_id"))
         val vectors = root.getJSONArray("vectors")
-        assertEquals(64, vectors.length())
+        assertEquals(75, vectors.length())
 
         for (index in 0 until vectors.length()) {
             val vector = vectors.getJSONObject(index)

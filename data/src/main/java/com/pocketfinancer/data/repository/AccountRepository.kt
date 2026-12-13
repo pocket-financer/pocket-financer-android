@@ -292,6 +292,66 @@ class AccountRepository(
         id = id,
         name = name,
         bank = bank,
-        type = type
+        type = type,
+        accountKind = accountKind
     )
+
+    suspend fun createAccount(
+        name: String,
+        bank: String,
+        accountKind: String = "bank_account",
+        type: String = "manual"
+    ): Account = accountMutationMutex.withLock {
+        completeInitialConsolidationLocked()
+        val trimmedName = name.trim()
+        require(trimmedName.isNotEmpty()) { "Account name must not be blank" }
+        val resolvedBank = bank.trim().ifEmpty { trimmedName }
+        val entity = AccountEntity(
+            id = UUID.randomUUID().toString(),
+            name = trimmedName,
+            bank = resolvedBank,
+            type = type,
+            accountKind = accountKind
+        )
+        accountDao.insert(entity)
+        entity.toDomain()
+    }
+
+    suspend fun renameAccount(
+        accountId: String,
+        newName: String,
+        newBank: String? = null
+    ): Account = accountMutationMutex.withLock {
+        completeInitialConsolidationLocked()
+        val trimmed = newName.trim()
+        require(trimmed.isNotEmpty()) { "Account name must not be blank" }
+        val existing = accountDao.getById(accountId)
+            ?: throw IllegalArgumentException("Account does not exist")
+        val updated = existing.copy(
+            name = trimmed,
+            bank = newBank?.trim()?.takeIf { it.isNotEmpty() } ?: existing.bank,
+            updatedAt = System.currentTimeMillis()
+        )
+        accountDao.insert(updated)
+        updated.toDomain()
+    }
+
+    /**
+     * Merges [sourceAccountId] into [targetAccountId], reassigning all transactions
+     * and repointing confirmed aliases so future alerts route to [targetAccountId].
+     */
+    suspend fun mergeAccounts(
+        sourceAccountId: String,
+        targetAccountId: String
+    ): Account = accountMutationMutex.withLock {
+        completeInitialConsolidationLocked()
+        require(sourceAccountId != targetAccountId) { "Cannot merge an account with itself" }
+        val source = accountDao.getById(sourceAccountId)
+            ?: throw IllegalArgumentException("Source account does not exist")
+        val target = accountDao.getById(targetAccountId)
+            ?: throw IllegalArgumentException("Target account does not exist")
+        mergeAccountsLocked(canonical = target, duplicates = listOf(source))
+        val refreshedTarget = accountDao.getById(targetAccountId) ?: target
+        refreshedTarget.toDomain()
+    }
 }

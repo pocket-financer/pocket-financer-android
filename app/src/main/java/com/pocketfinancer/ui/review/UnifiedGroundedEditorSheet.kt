@@ -741,10 +741,10 @@ private fun ManualFallbackSection(
                     OutlinedTextField(
                         value = draft.manualMerchant,
                         onValueChange = { onDraftChange(draft.copy(manualMerchant = it)) },
-                        label = { Text("Custom merchant", style = AppTypography.timestamp) },
+                        label = { Text("Custom counterparty", style = AppTypography.timestamp) },
                         placeholder = {
                             Text(
-                                draft.resolvedMerchant().ifBlank { "e.g. Blue Tokai" },
+                                draft.resolvedMerchant().ifBlank { "e.g. Acme Coffee" },
                                 color = colors.inkMuted
                             )
                         },

@@ -3,12 +3,15 @@ package com.pocketfinancer.data.repository
 import com.pocketfinancer.data.db.AppDatabase
 import com.pocketfinancer.data.db.dao.QueuedSmsCandidateDao
 import com.pocketfinancer.data.db.dao.TransactionDao
+import com.pocketfinancer.data.db.entity.AdmittedSmsSourceEntity
 import com.pocketfinancer.data.db.entity.TransactionEntity
 import com.pocketfinancer.data.db.entity.LegacyTransactionSnapshotEntity
 import com.pocketfinancer.data.db.entity.SmsUserFeedbackEventEntity
+import com.pocketfinancer.data.db.entity.TransactionLinkedSourceEntity
 import com.pocketfinancer.data.db.entity.TransactionRevisionEntity
 import com.pocketfinancer.data.model.SmsSourceIdentity
 import com.pocketfinancer.data.model.Transaction
+import com.pocketfinancer.data.model.TransactionLinkedSource
 import com.pocketfinancer.data.model.TransactionType
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
@@ -149,6 +152,29 @@ class TransactionRepository @Inject constructor(
                 alternateFingerprint = source.alternateFingerprint
             )?.let { matchingCandidate ->
                 candidateDao.deleteByKey(matchingCandidate.candidateKey)
+            }
+            val linkedDao = appDatabase.transactionLinkedSourceDao()
+            if (linkedDao.findBySourceId(owned.sourceId ?: source.opaqueCandidateKey) == null) {
+                linkedDao.insertIgnore(
+                    TransactionLinkedSourceEntity(
+                        id = UUID.randomUUID().toString(),
+                        transactionId = owned.id,
+                        sourceId = owned.sourceId ?: source.opaqueCandidateKey,
+                        operationId = null,
+                        stableEventId = owned.sourceEventId ?: owned.id,
+                        sourceChannel = channelFromConnector(source.connector),
+                        sourceConnector = source.connector,
+                        sourceMessageId = source.messageId,
+                        sourceProviderMessageId = source.providerMessageId,
+                        sourceFingerprint = source.fallbackFingerprint,
+                        sourceAlternateFingerprint = source.alternateFingerprint,
+                        sender = data.sender,
+                        rawMessage = data.rawMessage,
+                        occurredAt = data.date,
+                        linkedAt = System.currentTimeMillis(),
+                        linkReason = "primary"
+                    )
+                )
             }
             val persisted = transactionDao.getById(owned.id)
                 ?: error("Persisted transaction disappeared")
@@ -377,9 +403,227 @@ class TransactionRepository @Inject constructor(
     suspend fun sumCreditsSince(sinceMs: Long): Double =
         transactionDao.sumByTypeSince("credit", sinceMs) ?: 0.0
 
+    suspend fun insertManualTransaction(
+        amountMinorUnits: Long,
+        currencyCode: String,
+        type: TransactionType,
+        counterparty: String,
+        accountId: String,
+        occurredAtEpochMs: Long,
+        note: String = ""
+    ): Transaction = appDatabase.withTransaction {
+        require(amountMinorUnits > 0L) { "Amount must be positive" }
+        val normalizedCurrency = currencyCode.trim().uppercase()
+        val scale = CurrencyScaleRegistry.scale(normalizedCurrency)
+            ?: throw IllegalArgumentException("Unsupported currency: $normalizedCurrency")
+        val trimmedCounterparty = counterparty.trim()
+        require(trimmedCounterparty.isNotEmpty()) { "Counterparty must not be blank" }
+        check(accountRepository.getById(accountId) != null) { "Account does not exist" }
+        val now = System.currentTimeMillis()
+        val txId = UUID.randomUUID().toString()
+        val revisionId = UUID.randomUUID().toString()
+        val sourceId = "manual_$txId"
+        val identity = SmsSourceIdentity.manualEntry(txId, occurredAtEpochMs)
+        val rawEvidence = note.trim().ifEmpty { "Manual entry · $trimmedCounterparty" }
+        val entity = TransactionEntity(
+            id = txId,
+            amount = BigDecimal.valueOf(amountMinorUnits).movePointLeft(scale).toDouble(),
+            merchant = trimmedCounterparty,
+            date = occurredAtEpochMs,
+            type = type.name.lowercase(),
+            accountId = accountId,
+            rawMessage = rawEvidence,
+            sender = "Manual Entry",
+            isEdited = true,
+            createdAt = now,
+            updatedAt = now,
+            sourceConnector = identity.connector,
+            sourceProviderMessageId = identity.providerMessageId,
+            sourceMessageId = identity.messageId,
+            sourceFingerprint = identity.fallbackFingerprint,
+            sourceAlternateFingerprint = identity.alternateFingerprint,
+            sourceId = sourceId,
+            sourceEventId = txId,
+            exactMinorUnits = amountMinorUnits,
+            currencyCode = normalizedCurrency,
+            currencyScale = scale,
+            currencyProvenance = "user_manual",
+            timestampProvenance = "user_manual",
+            currentRevisionId = revisionId,
+            projectionState = "current",
+            legacyPrecisionStatus = "exact_minor_units"
+        )
+        check(transactionDao.insert(entity) != -1L) { "Manual transaction insert failed" }
+        appDatabase.transactionRevisionDao().insertRevision(
+            TransactionRevisionEntity(
+                id = revisionId,
+                transactionId = txId,
+                sourceId = sourceId,
+                stableEventId = txId,
+                revision = 0,
+                previousRevisionId = null,
+                operationId = null,
+                feedbackActionId = null,
+                exactMinorUnits = amountMinorUnits,
+                currencyCode = normalizedCurrency,
+                currencyScale = scale,
+                direction = type.name.lowercase(),
+                merchant = trimmedCounterparty,
+                accountId = accountId,
+                occurredAt = occurredAtEpochMs,
+                provenance = "user_manual_entry",
+                isCurrentProjection = true,
+                createdAt = now
+            )
+        )
+        appDatabase.transactionLinkedSourceDao().insertIgnore(
+            TransactionLinkedSourceEntity(
+                id = UUID.randomUUID().toString(),
+                transactionId = txId,
+                sourceId = sourceId,
+                operationId = null,
+                stableEventId = txId,
+                sourceChannel = "manual",
+                sourceConnector = identity.connector,
+                sourceMessageId = identity.messageId,
+                sourceProviderMessageId = identity.providerMessageId,
+                sourceFingerprint = identity.fallbackFingerprint,
+                sourceAlternateFingerprint = identity.alternateFingerprint,
+                sourceAppPackage = null,
+                sourceAppDisplayName = "Manual Entry",
+                sourceTitle = null,
+                sender = "Manual Entry",
+                rawMessage = rawEvidence,
+                occurredAt = occurredAtEpochMs,
+                linkedAt = now,
+                linkReason = "primary"
+            )
+        )
+        entity.toDomain()
+    }
+
     suspend fun count(): Int = transactionDao.count()
 
+    /**
+     * Deletes a transaction and atomically tombstones EVERY linked source
+     * (including secondary SMS/notification evidence merged onto it) so a
+     * subsequent 7-day SMS resync never resurrects a deleted merged transaction.
+     */
     suspend fun deleteTransaction(id: String): Boolean = appDatabase.withTransaction {
+        val existing = transactionDao.getById(id) ?: return@withTransaction false
+        val linkedDao = appDatabase.transactionLinkedSourceDao()
+        val processingDao = appDatabase.smsProcessingDao()
+        val linked = linkedDao.getForTransaction(id)
+        val now = System.currentTimeMillis()
+
+        val sourceIdsToTombstone = buildList {
+            existing.sourceId?.let(::add)
+            linked.forEach { add(it.sourceId) }
+        }.distinct()
+
+        for (sourceId in sourceIdsToTombstone) {
+            val admitted = processingDao.getSource(sourceId)
+            val linkedRow = linked.firstOrNull { it.sourceId == sourceId }
+            if (admitted != null) {
+                val digest = if (admitted.rawMessage.isNotEmpty()) {
+                    SmsProcessingStore.sha256(admitted.rawMessage)
+                } else {
+                    SmsProcessingStore.sha256(linkedRow?.rawMessage.orEmpty())
+                }
+                if (admitted.retentionState !in SmsProcessingStore.TOMBSTONE_RETENTION_STATES) {
+                    val meta = JSONObject()
+                        .put("body_sha256", digest)
+                        .put("reason", "transaction_deleted")
+                        .put("tombstoned_at_epoch_ms", now)
+                        .toString()
+                    processingDao.tombstoneSource(
+                        sourceId = admitted.id,
+                        expectedDeletionEpoch = admitted.deletionEpoch,
+                        retentionState = SmsProcessingStore.RETENTION_TOMBSTONED_REJECTED,
+                        tombstoneMetadata = meta
+                    )
+                }
+                processingDao.scrubAnalysesForSource(admitted.id)
+                processingDao.scrubSelectorAttemptsForSource(admitted.id)
+                processingDao.scrubReconstructedResultsForSource(admitted.id)
+                processingDao.scrubReviewExtensionsForSource(admitted.id)
+                processingDao.scrubReviewDraftsForSource(admitted.id)
+            } else if (linkedRow != null) {
+                val digest = SmsProcessingStore.sha256(linkedRow.rawMessage)
+                val meta = JSONObject()
+                    .put("body_sha256", digest)
+                    .put("reason", "transaction_deleted")
+                    .put("tombstoned_at_epoch_ms", now)
+                    .toString()
+                processingDao.insertSource(
+                    AdmittedSmsSourceEntity(
+                        id = linkedRow.sourceId,
+                        sourceConnector = linkedRow.sourceConnector,
+                        sourceMessageId = linkedRow.sourceMessageId,
+                        sourceProviderMessageId = linkedRow.sourceProviderMessageId,
+                        sourceFingerprint = linkedRow.sourceFingerprint,
+                        sourceAlternateFingerprint = linkedRow.sourceAlternateFingerprint,
+                        sender = "",
+                        rawMessage = "",
+                        sourceTimestamp = linkedRow.occurredAt,
+                        messageType = 1,
+                        origin = "transaction_deleted",
+                        admissionReceiptId = UUID.nameUUIDFromBytes(
+                            linkedRow.sourceId.toByteArray(Charsets.UTF_8)
+                        ).toString(),
+                        admittedAt = now,
+                        retentionState = SmsProcessingStore.RETENTION_TOMBSTONED_REJECTED,
+                        deletionEpoch = 1L,
+                        tombstoneMetadataJson = meta,
+                        sourceChannel = linkedRow.sourceChannel,
+                        sourceAppPackage = linkedRow.sourceAppPackage,
+                        sourceAppDisplayName = linkedRow.sourceAppDisplayName,
+                        sourceTitle = linkedRow.sourceTitle
+                    )
+                )
+            }
+        }
+
+        // Also ensure legacy/primary transaction without sourceId leaves a tombstone
+        if (existing.sourceId == null) {
+            val existingByIdentity = processingDao.getSourceByIdentity(
+                existing.sourceConnector,
+                existing.sourceMessageId
+            )
+            if (existingByIdentity == null) {
+                val syntheticSourceId = "deleted_${existing.id}"
+                val meta = JSONObject()
+                    .put("body_sha256", SmsProcessingStore.sha256(existing.rawMessage))
+                    .put("reason", "transaction_deleted")
+                    .put("tombstoned_at_epoch_ms", now)
+                    .toString()
+                processingDao.insertSource(
+                    AdmittedSmsSourceEntity(
+                        id = syntheticSourceId,
+                        sourceConnector = existing.sourceConnector,
+                        sourceMessageId = existing.sourceMessageId,
+                        sourceProviderMessageId = existing.sourceProviderMessageId,
+                        sourceFingerprint = existing.sourceFingerprint,
+                        sourceAlternateFingerprint = existing.sourceAlternateFingerprint,
+                        sender = "",
+                        rawMessage = "",
+                        sourceTimestamp = existing.date,
+                        messageType = 1,
+                        origin = "transaction_deleted",
+                        admissionReceiptId = UUID.nameUUIDFromBytes(
+                            syntheticSourceId.toByteArray(Charsets.UTF_8)
+                        ).toString(),
+                        admittedAt = now,
+                        retentionState = SmsProcessingStore.RETENTION_TOMBSTONED_REJECTED,
+                        deletionEpoch = 1L,
+                        tombstoneMetadataJson = meta,
+                        sourceChannel = channelFromConnector(existing.sourceConnector)
+                    )
+                )
+            }
+        }
+
+        linkedDao.deleteForTransaction(id)
         transactionDao.deleteById(id) == 1
     }
 
@@ -445,6 +689,24 @@ class TransactionRepository @Inject constructor(
 
     private suspend fun TransactionEntity.toDomain(): Transaction {
         val account = accountRepository.getById(accountId)
+        val linkedEntities = appDatabase.transactionLinkedSourceDao().getForTransaction(id)
+        val linked = linkedEntities.map { entity ->
+            TransactionLinkedSource(
+                id = entity.id,
+                transactionId = entity.transactionId,
+                sourceId = entity.sourceId,
+                sourceChannel = entity.sourceChannel,
+                sourceAppPackage = entity.sourceAppPackage,
+                sourceAppDisplayName = entity.sourceAppDisplayName,
+                sourceTitle = entity.sourceTitle,
+                sender = entity.sender,
+                rawMessage = entity.rawMessage,
+                occurredAt = entity.occurredAt,
+                linkedAt = entity.linkedAt,
+                linkReason = entity.linkReason
+            )
+        }
+        val channel = linked.firstOrNull()?.sourceChannel ?: channelFromConnector(sourceConnector)
         return Transaction(
             id = id,
             amount = amount,
@@ -471,8 +733,17 @@ class TransactionRepository @Inject constructor(
             currencyCode = currencyCode,
             currencyScale = currencyScale,
             currentRevisionId = currentRevisionId,
-            legacyPrecisionStatus = legacyPrecisionStatus
+            legacyPrecisionStatus = legacyPrecisionStatus,
+            sourceChannel = channel,
+            linkedSources = linked
         )
+    }
+
+    private fun channelFromConnector(connector: String): String = when (connector) {
+        SmsSourceIdentity.ANDROID_NOTIFICATION_CONNECTOR -> "app_notification"
+        SmsSourceIdentity.EMAIL_NOTIFICATION_CONNECTOR -> "email_notification"
+        SmsSourceIdentity.MANUAL_CONNECTOR -> "manual"
+        else -> "sms"
     }
 
     private fun correctionJson(

@@ -32,8 +32,10 @@ class SlmSelectorTest {
         assertEquals(SlmTier.QWEN3_0_6B_Q8_0, selectSlmForDevice(deviceWith(ramGb = 3.5f, highPerf = false)))
         assertEquals(SlmTier.QWEN3_0_6B_Q8_0, selectSlmForDevice(deviceWith(ramGb = 2.5f, highPerf = false)))
 
-        // Devices below 2.5GB RAM are blocked.
-        assertNull(selectSlmForDevice(deviceWith(ramGb = 2.49f, highPerf = true)))
+        // 2.2GB-2.49GB devices select compact Qwen3-0.6B Q4_K_M; below 2.2GB is blocked.
+        assertEquals(SlmTier.QWEN3_0_6B_Q4_K_M, selectSlmForDevice(deviceWith(ramGb = 2.49f, highPerf = true)))
+        assertEquals(SlmTier.QWEN3_0_6B_Q4_K_M, selectSlmForDevice(deviceWith(ramGb = 2.2f, highPerf = false)))
+        assertNull(selectSlmForDevice(deviceWith(ramGb = 2.19f, highPerf = true)))
         assertNull(selectSlmForDevice(deviceWith(ramGb = 2.0f, highPerf = false)))
         assertNull(selectSlmForDevice(deviceWith(ramGb = 1.0f, highPerf = false)))
     }
@@ -72,11 +74,14 @@ class SlmSelectorTest {
                 SlmTier.GEMMA4_E2B_Q4_K_M,
                 SlmTier.QWEN3_1_7B_Q8_0,
                 SlmTier.QWEN3_1_7B_Q4_K_M,
-                SlmTier.QWEN3_0_6B_Q8_0
+                SlmTier.QWEN3_0_6B_Q8_0,
+                SlmTier.QWEN3_0_6B_Q4_K_M
             ),
             SlmTier.ALL_TIERS
         )
-        assertEquals(SlmTier.QWEN3_0_6B_Q8_0, SlmTier.DEFAULT_ONBOARDING_SLM)
+        assertEquals(SlmTier.QWEN3_0_6B_Q4_K_M, SlmTier.DEFAULT_ONBOARDING_SLM)
+        assertEquals(385, SlmTier.QWEN3_0_6B_Q4_K_M.sizeMb)
+        assertEquals(2.2f, SlmTier.QWEN3_0_6B_Q4_K_M.minRamGb)
         assertEquals(700.0f / 1024.0f, SlmTier.QWEN3_0_6B_Q8_0.sizeGb, 0.001f)
 
         val flagship = SlmTier.GEMMA4_E2B_Q8_0
@@ -226,7 +231,7 @@ class SlmSelectorTest {
             ramGb = ramGb,
             ramTier = when {
                 ramGb >= 3.5f -> DeviceCapabilities.RamTier.OK
-                ramGb >= 2.5f -> DeviceCapabilities.RamTier.WARNING
+                ramGb >= 2.2f -> DeviceCapabilities.RamTier.WARNING
                 else -> DeviceCapabilities.RamTier.BLOCKED
             },
             gpu = gpu,

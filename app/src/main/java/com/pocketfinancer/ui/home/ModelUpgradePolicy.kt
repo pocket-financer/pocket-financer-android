@@ -32,7 +32,10 @@ internal fun selectModelUpgradeTarget(
 ): ModelUpgradeTarget {
     val productionTarget = selectSlmForDevice(device)
     if (!allowDebugEmulatorOverride ||
-        productionTarget != SlmTier.DEFAULT_ONBOARDING_SLM
+        (
+            productionTarget != SlmTier.DEFAULT_ONBOARDING_SLM &&
+                productionTarget != SlmTier.QWEN3_0_6B_Q8_0
+            )
     ) {
         return ModelUpgradeTarget(productionTarget)
     }

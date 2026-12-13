@@ -1,6 +1,7 @@
 package com.pocketfinancer.pipeline.sms
 
 import android.content.Context
+import com.pocketfinancer.data.repository.CrossSourceMerger
 import com.pocketfinancer.data.repository.GroundedAccountResolution
 import com.pocketfinancer.data.repository.GroundedAccountResolver
 import com.pocketfinancer.data.repository.SmsAutomaticDuplicateWindowConflict
@@ -76,6 +77,9 @@ class DefaultSmsProcessingCoordinatorTest {
         coEvery { store.appendTrace(any(), any(), any(), any(), any(), any()) } returns
             SmsTraceReceipt("trace-1", 0, "a".repeat(64))
         coEvery { store.retainForReview(any(), any(), any(), any()) } returns "review-id"
+        coEvery {
+            store.evaluateCrossSourceMerge(any(), any(), any(), any(), any(), any(), any(), any(), any())
+        } returns CrossSourceMerger.Decision.Distinct
         coEvery { store.requestStop(any(), any()) } returns
             SmsStopReceipt(OP_ID, "stop-review", "stopped", committed = false)
 
@@ -168,7 +172,9 @@ class DefaultSmsProcessingCoordinatorTest {
         runTest {
             stubSource(POSTED_BODY)
             stubSelectorOutput(POSTED_RAW_JSON)
-            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+            coEvery {
+                accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+            } returns GroundedAccountResolution.UniquelyResolved(
                 accountId = "acct-1",
                 matchedAliasHash = "b".repeat(64),
                 provenance = "confirmed_owned_account_alias_v1"
@@ -209,7 +215,9 @@ class DefaultSmsProcessingCoordinatorTest {
             val offByOneRawJson =
                 """{"decision":"posted","amount":{"value":"245.00","currency":"INR","evidence":{"start_scalar":1,"end_scalar":11,"text":"INR 245.00"}},"direction":{"value":"debit","evidence":{"start_scalar":12,"end_scalar":16,"text":"sent"}},"account":{"reference":"XX4321","evidence":{"start_scalar":34,"end_scalar":40,"text":"XX4321"}},"counterparty":{"value":"DEMO CAFE","evidence":{"start_scalar":44,"end_scalar":53,"text":"DEMO CAFE"}}}"""
             stubSelectorOutput(offByOneRawJson)
-            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+            coEvery {
+                accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+            } returns GroundedAccountResolution.UniquelyResolved(
                 accountId = "acct-1",
                 matchedAliasHash = "b".repeat(64),
                 provenance = "confirmed_owned_account_alias_v1"
@@ -247,7 +255,9 @@ class DefaultSmsProcessingCoordinatorTest {
         runTest {
             stubSource(POSTED_BODY)
             stubSelectorOutput(POSTED_RAW_JSON)
-            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+            coEvery {
+                accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+            } returns GroundedAccountResolution.UniquelyResolved(
                 accountId = "acct-1",
                 matchedAliasHash = "b".repeat(64),
                 provenance = "confirmed_owned_account_alias_v1"
@@ -286,14 +296,17 @@ class DefaultSmsProcessingCoordinatorTest {
         val coordinator = coordinator()
         val snap = snapshot(coordinator.modelIdentityForLease(lease))
 
-        coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.Unresolved
+        coEvery {
+            accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+        } returns GroundedAccountResolution.Unresolved
         val unresolved = assertIs<SmsProcessingOutcome.RetainedForReview>(
             coordinator.processUsingLease(refFor(POSTED_BODY), snap, lease)
         )
         assertEquals(listOf("account_resolution_unresolved"), unresolved.reasons)
 
-        coEvery { accountResolver.resolve("4321") } returns
-            GroundedAccountResolution.Ambiguous(listOf("acct-1", "acct-2"))
+        coEvery {
+            accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+        } returns GroundedAccountResolution.Ambiguous(listOf("acct-1", "acct-2"))
         val ambiguous = assertIs<SmsProcessingOutcome.RetainedForReview>(
             coordinator.processUsingLease(refFor(POSTED_BODY), snap, lease)
         )
@@ -306,7 +319,9 @@ class DefaultSmsProcessingCoordinatorTest {
         runTest {
             stubSource(POSTED_BODY)
             stubSelectorOutput(POSTED_RAW_JSON)
-            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+            coEvery {
+                accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+            } returns GroundedAccountResolution.UniquelyResolved(
                 accountId = "acct-1",
                 matchedAliasHash = "b".repeat(64),
                 provenance = "confirmed_owned_account_alias_v1"
@@ -528,7 +543,9 @@ class DefaultSmsProcessingCoordinatorTest {
                     cache = null
                 )
             }
-            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+            coEvery {
+                accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+            } returns GroundedAccountResolution.UniquelyResolved(
                 accountId = "acct-1",
                 matchedAliasHash = "b".repeat(64),
                 provenance = "confirmed_owned_account_alias_v1"
@@ -577,7 +594,9 @@ class DefaultSmsProcessingCoordinatorTest {
         runTest {
             stubSource(POSTED_BODY)
             stubSelectorOutput(POSTED_RAW_JSON)
-            coEvery { accountResolver.resolve("4321") } returns GroundedAccountResolution.UniquelyResolved(
+            coEvery {
+                accountResolver.resolveOrCreate("4321", any(), any(), any(), any(), any())
+            } returns GroundedAccountResolution.UniquelyResolved(
                 accountId = "acct-1",
                 matchedAliasHash = "b".repeat(64),
                 provenance = "confirmed_owned_account_alias_v1"

@@ -1,6 +1,7 @@
 package com.pocketfinancer.pipeline
 
 import com.pocketfinancer.data.db.entity.AdmittedSmsSourceEntity
+import com.pocketfinancer.data.model.SmsSourceIdentity
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.data.repository.SmsAdmissionBusyException
 import com.pocketfinancer.data.repository.SmsProcessingAdmission
@@ -41,6 +42,14 @@ class PipelineService @Inject constructor(
 ) {
     private val _pipelineState = MutableStateFlow<PipelineStep?>(null)
     val pipelineState: StateFlow<PipelineStep?> = _pipelineState.asStateFlow()
+
+    data class AlertSourceMetadata(
+        val sourceChannel: String = "sms",
+        val sourceAppPackage: String? = null,
+        val sourceAppDisplayName: String? = null,
+        val sourceTitle: String? = null,
+        val overrideIdentity: SmsSourceIdentity? = null
+    )
 
     data class PipelineStep(
         val stage: Stage,
@@ -162,13 +171,15 @@ class PipelineService @Inject constructor(
         lease: SlmLease,
         observer: ProcessingObserver? = null,
         trigger: String = "manual",
-        admittedSourceId: String? = null
+        admittedSourceId: String? = null,
+        sourceMetadata: AlertSourceMetadata = AlertSourceMetadata()
     ): ProcessingResult {
         return processThroughCoordinator(
             sms = sms,
             lease = lease,
             trigger = trigger,
             admittedSourceId = admittedSourceId,
+            sourceMetadata = sourceMetadata,
             store = smsProcessingStore,
             configurationRepository = processingConfiguration,
             observer = observer
@@ -184,13 +195,15 @@ class PipelineService @Inject constructor(
         sms: SmsReader.SmsMessage,
         observer: ProcessingObserver? = null,
         trigger: String = "manual",
-        admittedSourceId: String? = null
+        admittedSourceId: String? = null,
+        sourceMetadata: AlertSourceMetadata = AlertSourceMetadata()
     ): ProcessingResult {
         return processThroughCoordinator(
             sms = sms,
             lease = null,
             trigger = trigger,
             admittedSourceId = admittedSourceId,
+            sourceMetadata = sourceMetadata,
             store = smsProcessingStore,
             configurationRepository = processingConfiguration,
             observer = observer
@@ -319,6 +332,7 @@ class PipelineService @Inject constructor(
         lease: SlmLease?,
         trigger: String,
         admittedSourceId: String?,
+        sourceMetadata: AlertSourceMetadata,
         store: SmsProcessingStore,
         configurationRepository: ProcessingConfigurationRepository,
         observer: ProcessingObserver?
@@ -327,7 +341,7 @@ class PipelineService @Inject constructor(
         val now = System.currentTimeMillis()
         var createdSnapshot: SmsOperationSnapshot? = null
         val admission = store.admitForProcessingPrepared(
-            source = sourceForAdmission(sms, trigger, now, admittedSourceId),
+            source = sourceForAdmission(sms, trigger, now, admittedSourceId, sourceMetadata),
             prepareOutsideTransaction = { storedSource ->
                 val currency = configurationRepository.confirmedPrimaryCurrency()
                     ?: return@admitForProcessingPrepared null
@@ -451,12 +465,13 @@ class PipelineService @Inject constructor(
         sms: SmsReader.SmsMessage,
         trigger: String,
         now: Long,
-        admittedSourceId: String? = null
+        admittedSourceId: String? = null,
+        sourceMetadata: AlertSourceMetadata = AlertSourceMetadata()
     ): AdmittedSmsSourceEntity {
-        val identity = sms.sourceIdentity
+        val identity = sourceMetadata.overrideIdentity ?: sms.sourceIdentity
         // A content/time fingerprint is evidence integrity, not connector identity,
         // unless this SMS already entered durable intake via SmsIngestionRepository.
-        val reliableIdentity = identity.providerMessageId != null
+        val reliableIdentity = identity.providerMessageId != null || sourceMetadata.overrideIdentity != null
         val sourceId = admittedSourceId ?: if (reliableIdentity) {
             identity.opaqueCandidateKey
         } else {
@@ -481,7 +496,11 @@ class PipelineService @Inject constructor(
             origin = trigger,
             admissionReceiptId = UUID.nameUUIDFromBytes(sourceId.toByteArray(Charsets.UTF_8)).toString(),
             admittedAt = now,
-            retentionState = "admitted"
+            retentionState = "admitted",
+            sourceChannel = sourceMetadata.sourceChannel,
+            sourceAppPackage = sourceMetadata.sourceAppPackage,
+            sourceAppDisplayName = sourceMetadata.sourceAppDisplayName,
+            sourceTitle = sourceMetadata.sourceTitle
         )
     }
 

@@ -374,7 +374,7 @@ class SmsOperationSnapshotFactory @Inject constructor(
         .put(
             "analyzer",
             JSONObject()
-                .put("behavior_version", "pocketfinancer.structural-sms-analyzer/2")
+                .put("behavior_version", "pocketfinancer.structural-alert-analyzer/3")
                 .put("unicode_behavior_version", "14.0.0-per-code-point-nfkc-casefold")
                 .put("currency_asset_sha256", value.currencyAssetHash)
                 .put(

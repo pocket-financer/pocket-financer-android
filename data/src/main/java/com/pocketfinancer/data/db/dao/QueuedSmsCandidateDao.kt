@@ -234,6 +234,15 @@ interface QueuedSmsCandidateDao {
     )
     suspend fun getPendingAutomaticCandidates(): List<QueuedSmsCandidateEntity>
 
+    @Query(
+        """
+        SELECT * FROM queued_sms_candidates
+        WHERE origin = 'manual' AND state = 'pending'
+        ORDER BY createdAt ASC, candidateKey ASC
+        """
+    )
+    suspend fun getPendingManualCandidates(): List<QueuedSmsCandidateEntity>
+
     @Query("SELECT COUNT(*) FROM queued_sms_candidates")
     suspend fun count(): Int
 

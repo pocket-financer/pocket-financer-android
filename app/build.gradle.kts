@@ -147,6 +147,7 @@ dependencies {
     implementation(project(":sms"))
     implementation(project(":hardware"))
     implementation(project(":pipeline"))
+    implementation(project(":notifications"))
 
     // Compose
     implementation(platform(libs.compose.bom))
