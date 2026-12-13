@@ -8,10 +8,11 @@ import com.pocketfinancer.inference.SlmLease
 import com.pocketfinancer.inference.SlmTokenCallback
 import javax.inject.Inject
 import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * v3/v4 extraction transport. The analyzer payload is advisory context only;
- * validation always grounds the returned values in the complete immutable SMS.
+ * `alert-extractor-input/2` extraction transport. The analyzer payload is advisory context only;
+ * validation always grounds the returned values in the complete immutable alert text.
  */
 fun interface DirectSmsExtractor {
     suspend fun extract(lease: SlmLease, request: DirectSmsExtractorRequest): DirectCandidateSelectorResult
@@ -25,23 +26,35 @@ data class DirectSmsExtractorRequest(
     val advisoryEvidence: JSONArray,
     val prompt: String,
     val grammar: String,
-    val jsonCallback: SlmTokenCallback? = null
+    val jsonCallback: SlmTokenCallback? = null,
+    val sourceChannel: String = "sms",
+    val sourceAppId: String? = null,
+    val sourceAppDisplayName: String? = null
 ) {
     fun payload(): String = CanonicalAndroidJson.stringify(
-        org.json.JSONObject()
-            .put("contract", "pocketfinancer.sms-extractor-input/1")
-            .put("output_contract", "pocketfinancer.sms-extractor/1")
+        JSONObject()
+            .put("contract", SmsContractAssets.EXTRACTOR_INPUT_CONTRACT)
+            .put("output_contract", SmsContractAssets.EXTRACTOR_OUTPUT_CONTRACT)
             .put("message", source)
             .put("sender_family", senderFamily)
+            .put("source_channel", sourceChannel)
+            .put("source_app_id", sourceAppId ?: JSONObject.NULL)
+            .put("source_app_display_name", sourceAppDisplayName ?: JSONObject.NULL)
             .put("primary_currency", primaryCurrency)
-            .put("enabled_profile_ids", org.json.JSONArray(profileIds))
+            .put("enabled_profile_ids", JSONArray(profileIds))
             .put("advisory_evidence", advisoryEvidence)
-            .put("output_rules", org.json.JSONObject()
-                .put("one_json_document", true)
-                .put("decisions", org.json.JSONArray(listOf("none", "abstain", "posted")))
-                .put("posted_required_fields", org.json.JSONArray(listOf("amount", "direction", "account", "counterparty")))
-                .put("source_spans", "zero_based_half_open_unicode_scalars")
-                .put("transaction_time_forbidden", true))
+            .put(
+                "output_rules",
+                JSONObject()
+                    .put("one_json_document", true)
+                    .put("decisions", JSONArray(listOf("none", "abstain", "posted")))
+                    .put(
+                        "posted_required_fields",
+                        JSONArray(listOf("amount", "direction", "account", "counterparty"))
+                    )
+                    .put("source_spans", "zero_based_half_open_unicode_scalars")
+                    .put("transaction_time_forbidden", true)
+            )
     )
 }
 

@@ -21,7 +21,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,6 +34,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +60,8 @@ import kotlin.math.abs
 @Composable
 fun MonthlyStatementSheet(
     statement: MonthlyStatementData,
+    availableCurrencies: List<String> = listOf(statement.currencyCode),
+    onSelectCurrency: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val colors = PocketFinancerTheme.colors
@@ -75,6 +84,8 @@ fun MonthlyStatementSheet(
     ) {
         MonthlyStatementContent(
             statement = statement,
+            availableCurrencies = availableCurrencies,
+            onSelectCurrency = onSelectCurrency,
             onClose = onDismiss
         )
     }
@@ -83,10 +94,13 @@ fun MonthlyStatementSheet(
 @Composable
 fun MonthlyStatementContent(
     statement: MonthlyStatementData,
+    availableCurrencies: List<String> = listOf(statement.currencyCode),
+    onSelectCurrency: (String) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = PocketFinancerTheme.colors
+    var currencyMenuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -103,7 +117,7 @@ fun MonthlyStatementContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.semantics { heading() }) {
+            Column(modifier = Modifier.weight(1f).semantics { heading() }) {
                 Text(
                     text = "MONTHLY STATEMENT",
                     color = colors.inkMuted,
@@ -115,26 +129,86 @@ fun MonthlyStatementContent(
                     style = AppTypography.titleSmallBold
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(DirectionBRadii.chip))
-                    .background(colors.surface)
-                    .border(
-                        BorderStroke(DirectionBRadii.hairline, colors.rule),
-                        RoundedCornerShape(DirectionBRadii.chip)
-                    )
-                    .clickable(role = Role.Button, onClick = onClose)
-                    .semantics { contentDescription = "Close Monthly Statement" }
-                    .testTag("monthly-statement-close"),
-                contentAlignment = Alignment.Center
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = null,
-                    tint = colors.inkPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
+                if (availableCurrencies.size > 1) {
+                    Box {
+                        Surface(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(DirectionBRadii.chip))
+                                .clickable(role = Role.Button) { currencyMenuExpanded = true }
+                                .testTag("monthly-statement-currency-switcher"),
+                            color = colors.surface,
+                            shape = RoundedCornerShape(DirectionBRadii.chip),
+                            border = BorderStroke(DirectionBRadii.hairline, colors.rule)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = statement.currencyCode,
+                                    color = colors.inkPrimary,
+                                    style = AppTypography.eyebrowBold
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDropDown,
+                                    contentDescription = "Switch statement currency",
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = currencyMenuExpanded,
+                            onDismissRequest = { currencyMenuExpanded = false }
+                        ) {
+                            availableCurrencies.forEach { code ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = code,
+                                            fontWeight = if (code == statement.currencyCode) {
+                                                FontWeight.SemiBold
+                                            } else {
+                                                FontWeight.Normal
+                                            }
+                                        )
+                                    },
+                                    onClick = {
+                                        currencyMenuExpanded = false
+                                        onSelectCurrency(code)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(DirectionBRadii.chip))
+                        .background(colors.surface)
+                        .border(
+                            BorderStroke(DirectionBRadii.hairline, colors.rule),
+                            RoundedCornerShape(DirectionBRadii.chip)
+                        )
+                        .clickable(role = Role.Button, onClick = onClose)
+                        .semantics { contentDescription = "Close Monthly Statement" }
+                        .testTag("monthly-statement-close"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = colors.inkPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
 
@@ -194,10 +268,10 @@ fun MonthlyStatementContent(
                 )
             }
 
-            // ── Top Outflow Merchants ──
+            // ── Top Outflow Counterparties ──
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "TOP OUTFLOW MERCHANTS",
+                    text = "TOP OUTFLOW COUNTERPARTIES",
                     color = colors.inkMuted,
                     style = AppTypography.eyebrow
                 )

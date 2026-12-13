@@ -87,7 +87,7 @@ class DeviceCapabilities @Inject constructor(
         const val MODEL_SIZE_BYTES: Long = 1_900_000_000L
 
         /** Below this RAM (GB), the app is blocked entirely. */
-        const val RAM_BLOCK_GB: Float = 2.5f
+        const val RAM_BLOCK_GB: Float = 2.2f
 
         /** Below this RAM (GB) but above BLOCK, show a warning banner. */
         const val RAM_WARN_GB: Float = 3.5f
@@ -252,8 +252,8 @@ class DeviceCapabilities @Inject constructor(
     /**
      * Determine the RAM capability tier for the device.
      *
-     * - BLOCKED (< 2.5GB): cannot fit any on-device model alongside the OS.
-     * - WARNING (2.5 – 3.5GB): lightweight fallback fits, but headroom is tight.
+     * - BLOCKED (< 2.2GB): cannot fit any on-device model alongside the OS.
+     * - WARNING (2.2 – 3.5GB): lightweight fallback fits, but headroom is tight.
      * - OK (>= 3.5GB): enough RAM for model + OS + UI.
      */
     fun ramTierFor(ramGb: Float): RamTier {

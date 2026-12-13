@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
+import com.pocketfinancer.data.repository.SmsIngestionRepository
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.PipelineService
 import com.pocketfinancer.pipeline.SmsNotificationHelper
@@ -47,6 +49,8 @@ class DailySyncPromptWorker(
         fun onboardingSyncManager(): OnboardingSyncManager
         fun onboardingRunGenerationStore(): OnboardingRunGenerationStore
         fun dailySyncPromptScheduler(): DailySyncPromptScheduler
+        fun alertSourcePreferences(): AlertSourcePreferences
+        fun smsIngestionRepository(): SmsIngestionRepository
     }
 
     override suspend fun doWork(): Result {
@@ -79,6 +83,8 @@ class DailySyncPromptWorker(
             onboardingSyncManager = entryPoint.onboardingSyncManager(),
             onboardingRunGenerationStore = entryPoint.onboardingRunGenerationStore(),
             dailySyncPromptScheduler = entryPoint.dailySyncPromptScheduler(),
+            alertSourcePreferences = entryPoint.alertSourcePreferences(),
+            smsIngestionRepository = entryPoint.smsIngestionRepository(),
             showPromptNotification = { eligibleCount, generation ->
                 val pendingIntent = DailySyncActionReceiver.syncNowPendingIntent(
                     context = applicationContext,
@@ -116,7 +122,9 @@ internal suspend fun executeDailySyncPromptCheck(
     showPromptNotification: (eligibleCount: Int, generation: Long) -> Unit,
     cancelPromptNotification: () -> Unit,
     nowMillis: () -> Long = { System.currentTimeMillis() },
-    historyScanPolicy: AdaptiveHistoryScanPolicy = AdaptiveHistoryScanPolicy()
+    historyScanPolicy: AdaptiveHistoryScanPolicy = AdaptiveHistoryScanPolicy(),
+    alertSourcePreferences: AlertSourcePreferences? = null,
+    smsIngestionRepository: SmsIngestionRepository? = null
 ): androidx.work.ListenableWorker.Result {
     fun isScheduleOwned(): Boolean =
         isOnboardingCompleted() &&
@@ -128,13 +136,15 @@ internal suspend fun executeDailySyncPromptCheck(
         return androidx.work.ListenableWorker.Result.success()
     }
 
+    val smsEnabled = alertSourcePreferences?.bankSmsEnabled?.value ?: true
+
     try {
         val setupState = setupImportStore.state.value
         val readyForDailyPrompt =
             manualRecentSyncAvailable(setupState.status) &&
                 setupState.modelPrepared &&
                 processingConfigurationRepository.confirmedPrimaryCurrency() != null &&
-                smsRepository.hasPermissions() &&
+                (!smsEnabled || smsRepository.hasPermissions()) &&
                 !onboardingSyncManager.syncState.value.isRunning &&
                 !manualSmsOperationIsRunning(
                     state = homeSyncManager.syncState.value,
@@ -149,25 +159,26 @@ internal suspend fun executeDailySyncPromptCheck(
 
         val generationBeforeScan = onboardingRunGenerationStore.currentGeneration()
         val scanWindowDays = historyScanPolicy.firstWindowDays
-        val providerMaxDate = recentScanProviderMaxDate(
-            state = setupState,
-            scanWindowDays = scanWindowDays,
-            nowMillis = nowMillis()
-        )
-        val rawMessages = smsRepository.fetchHistory(
-            daysBack = scanWindowDays,
-            limit = Int.MAX_VALUE,
-            maxDate = providerMaxDate
-        )
-
-        var eligibleCount = 0
-        for (message in rawMessages) {
-            if (
-                SmsPrefilter.evaluate(message.body).passed &&
-                pipelineService.discoveryDisposition(message) ==
-                PipelineService.DiscoverySourceDisposition.PROCESS
-            ) {
-                eligibleCount += 1
+        var eligibleCount = smsIngestionRepository?.pendingManualCandidates()?.size ?: 0
+        if (smsEnabled) {
+            val providerMaxDate = recentScanProviderMaxDate(
+                state = setupState,
+                scanWindowDays = scanWindowDays,
+                nowMillis = nowMillis()
+            )
+            val rawMessages = smsRepository.fetchHistory(
+                daysBack = scanWindowDays,
+                limit = Int.MAX_VALUE,
+                maxDate = providerMaxDate
+            )
+            for (message in rawMessages) {
+                if (
+                    SmsPrefilter.evaluate(message.body).passed &&
+                    pipelineService.discoveryDisposition(message) ==
+                    PipelineService.DiscoverySourceDisposition.PROCESS
+                ) {
+                    eligibleCount += 1
+                }
             }
         }
 
@@ -176,7 +187,7 @@ internal suspend fun executeDailySyncPromptCheck(
         // post a stale prompt.
         val stillEligibleToNotify = isScheduleOwned() &&
             onboardingRunGenerationStore.isCurrentGeneration(generationBeforeScan) &&
-            smsRepository.hasPermissions() &&
+            (!smsEnabled || smsRepository.hasPermissions()) &&
             !onboardingSyncManager.syncState.value.isRunning &&
             !manualSmsOperationIsRunning(
                 state = homeSyncManager.syncState.value,

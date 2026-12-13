@@ -46,6 +46,6 @@ class ProcessingConfigurationRepository @Inject constructor(
         const val KEY_CURRENCY = "sms_processing_primary_currency"
         const val KEY_CONFIRMED = "sms_processing_primary_currency_confirmed"
         private const val PREFERENCES = "sms_processing_configuration"
-        val SUPPORTED = setOf("AED", "AUD", "CAD", "CHF", "EUR", "GBP", "INR", "JPY", "SGD", "USD")
+        val SUPPORTED: Set<String> = CurrencyScaleRegistry.scales.keys
     }
 }

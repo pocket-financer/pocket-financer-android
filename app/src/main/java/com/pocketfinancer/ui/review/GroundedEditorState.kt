@@ -24,7 +24,7 @@ enum class GroundedEditorMode {
 }
 
 enum class GroundedField(val label: String) {
-    MERCHANT("Merchant"),
+    MERCHANT("Counterparty"),
     AMOUNT("Amount"),
     DIRECTION("Direction"),
     ACCOUNT("Account")
@@ -107,7 +107,15 @@ data class GroundedEditorDraft(
             .joinToString(" ")
             .trim()
         if (manualAccountReference.isNotBlank()) return manualAccountReference.trim()
-        if (tapped.isNotBlank()) return tapped
+        if (tapped.isNotBlank()) {
+            if (tapped.startsWith("[") && tapped.endsWith("]") && tapped.length > 2) {
+                val unwrapped = tapped.substring(1, tapped.length - 1).trim()
+                if (unwrapped.isNotEmpty()) {
+                    return "app:${unwrapped.lowercase()}"
+                }
+            }
+            return tapped
+        }
         val picked = accounts.firstOrNull { it.id == selectedAccountId }
         return picked?.let(TimelineLedgerMath::formatAccountChipLabel).orEmpty()
     }

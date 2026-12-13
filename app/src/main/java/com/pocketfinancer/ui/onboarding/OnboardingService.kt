@@ -21,6 +21,7 @@ import com.pocketfinancer.inference.SlmModelSpec
 import com.pocketfinancer.inference.SlmModelStorage
 import com.pocketfinancer.inference.SlmRuntime
 import com.pocketfinancer.inference.SlmRuntimeOwner
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.PipelineService
 import com.pocketfinancer.pipeline.SmsNotificationHelper
 import com.pocketfinancer.setup.AdaptiveHistoryScanPolicy
@@ -99,6 +100,12 @@ class OnboardingService : Service() {
 
     @Inject
     lateinit var setupImportStore: SetupImportStore
+
+    @Inject
+    lateinit var alertSourcePreferences: AlertSourcePreferences
+
+    @Inject
+    lateinit var notificationIngestionBridge: com.pocketfinancer.notifications.NotificationIngestionBridge
 
     private val historyScanPolicy = AdaptiveHistoryScanPolicy()
 
@@ -1034,6 +1041,23 @@ class OnboardingService : Service() {
             }
         }
 
+        val headroom = com.pocketfinancer.ui.model.ModelDownloadPreflight.checkDiskHeadroom(
+            targetDir = modelStorage.modelDirectory,
+            requiredModelBytes = slm.sizeMb.toLong() * 1024L * 1024L
+        )
+        if (!destFile.exists() && headroom is com.pocketfinancer.ui.model.ModelDownloadPreflight.Result.InsufficientSpace) {
+            Log.e(TAG, "Insufficient storage for model download: ${headroom.message}")
+            syncManager.modelPreparationFailed(
+                errorMessage = headroom.message,
+                terminalDownloadState = modelDownloader.state.value
+            )
+            showTerminalNotification(
+                title = "Not Enough Storage",
+                text = headroom.message
+            )
+            return
+        }
+
         val result = try {
             modelDownloader.prepareForNativeValidation(
                 slm.downloadUrl,
@@ -1298,6 +1322,24 @@ class OnboardingService : Service() {
             // Persist the completed preparation independently, then gate the
             // provider-reading phase before claiming that scanning has begun.
             setupImportStore.update { it.copy(modelPrepared = true) }
+            if (!alertSourcePreferences.bankSmsEnabled.value) {
+                addLog("Global alerts mode active (Bank SMS off); harvesting active notifications...")
+                notificationIngestionBridge.harvestActiveNotifications(forceManualSyncOnly = false)
+                setupImportStore.update {
+                    it.copy(
+                        status = SetupImportStatus.READY,
+                        coverageWindowDays = null,
+                        activeScanWindowDays = null,
+                        pauseReason = null,
+                        actionableError = null
+                    )
+                }
+                completeRun(
+                    notificationTitle = "Pocket Financer Is Ready",
+                    notificationText = "Model ready — listening for financial alerts."
+                )
+                return
+            }
             if (!smsRepository.hasPermissions()) {
                 publishSmsPermissionLoss(
                     "SMS access was removed before history scanning began."
@@ -1945,7 +1987,7 @@ class OnboardingService : Service() {
      * instead of a stale terminal success.
      */
     private fun ensureSmsPermissionForTerminalPublication(): Boolean {
-        if (smsRepository.hasPermissions()) return true
+        if (!alertSourcePreferences.bankSmsEnabled.value || smsRepository.hasPermissions()) return true
         publishSmsPermissionLoss(
             "SMS access was removed before setup could finish."
         )

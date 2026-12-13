@@ -117,7 +117,7 @@ object SmsExtractorValidator {
             )
         )
         val normalized = runCatching {
-            SmsExtractorNormalizer.normalizeDirectionField(extracted)
+            SmsExtractorNormalizer.normalizeDirectionField(extracted, source)
         }.getOrNull()
         SmsPartialFieldEvidence(
             field = "direction",
@@ -132,18 +132,22 @@ object SmsExtractorValidator {
         root: JsonValue.Obj,
         source: String,
         strictSpanCoordinates: Boolean
-    ): SmsPartialFieldEvidence? = partialField {
-        val extracted = accountField(root.values["account"], source, strictSpanCoordinates)
-        val normalized = runCatching {
-            SmsExtractorNormalizer.normalizeAccountField(extracted)
-        }.getOrNull()
-        SmsPartialFieldEvidence(
-            field = "account",
-            sourceSpan = extracted.evidence,
-            normalizedValueJson = normalized?.let(org.json.JSONObject::quote),
-            validationState = if (normalized == null) "grounded_only" else "valid",
-            originatingStage = if (normalized == null) "extractor_validation" else "normalization"
-        )
+    ): SmsPartialFieldEvidence? {
+        val raw = root.values["account"]
+        if (raw == null || raw == JsonValue.Null) return null
+        return partialField {
+            val extracted = accountField(raw, source, strictSpanCoordinates) ?: return null
+            val normalized = runCatching {
+                SmsExtractorNormalizer.normalizeAccountField(extracted, source)
+            }.getOrNull()
+            SmsPartialFieldEvidence(
+                field = "account",
+                sourceSpan = extracted.evidence,
+                normalizedValueJson = normalized?.let(org.json.JSONObject::quote),
+                validationState = if (normalized == null) "grounded_only" else "valid",
+                originatingStage = if (normalized == null) "extractor_validation" else "normalization"
+            )
+        }
     }
 
     private fun partialCounterparty(
@@ -305,7 +309,8 @@ object SmsExtractorValidator {
         rawAccount: JsonValue?,
         source: String,
         strictSpanCoordinates: Boolean
-    ): ExtractedAccount {
+    ): ExtractedAccount? {
+        if (rawAccount == JsonValue.Null) return null
         val account = rawAccount as? JsonValue.Obj ?: fail("extractor_account_reference_invalid")
         exactKeys(
             account,

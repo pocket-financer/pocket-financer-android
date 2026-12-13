@@ -98,8 +98,20 @@ data class SlmTier(
             family = "qwen3"
         )
 
+        /** Qwen3-0.6B Q4_K_M: ~385 MB. 2.2GB+ RAM. Fast onboarding starter model. */
+        val QWEN3_0_6B_Q4_K_M = SlmTier(
+            id = "qwen3-0.6b-q4_k_m",
+            name = "Qwen3-0.6B Q4_K_M",
+            modelFile = "Qwen3-0.6B-Q4_K_M.gguf",
+            description = "~385 MB · 4-bit quant · Fast starter model",
+            sizeMb = 385,
+            minRamGb = 2.2f,
+            downloadUrl = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
+            family = "qwen3"
+        )
+
         /** Default model used during initial onboarding for fast setup. */
-        val DEFAULT_ONBOARDING_SLM = QWEN3_0_6B_Q8_0
+        val DEFAULT_ONBOARDING_SLM = QWEN3_0_6B_Q4_K_M
 
         /** All tiers in priority order (best extraction first). */
         val ALL_TIERS = listOf(
@@ -107,7 +119,8 @@ data class SlmTier(
             GEMMA4_E2B_Q4_K_M,
             QWEN3_1_7B_Q8_0,
             QWEN3_1_7B_Q4_K_M,
-            QWEN3_0_6B_Q8_0
+            QWEN3_0_6B_Q8_0,
+            QWEN3_0_6B_Q4_K_M
         )
     }
 }
@@ -121,7 +134,8 @@ data class SlmTier(
  * 3. Qwen3-1.7B Q8_0    — if 4GB+ RAM AND high-performance CPU
  * 4. Qwen3-1.7B Q4_K_M  — if 3.5GB+ RAM AND high-performance CPU
  * 5. Qwen3-0.6B Q8_0    — if 2.5GB+ RAM (lightweight fallback)
- * 6. null               — if < 2.5GB RAM (BLOCKED)
+ * 6. Qwen3-0.6B Q4_K_M  — if 2.2GB+ RAM (compact starter model)
+ * 7. null               — if < 2.2GB RAM (BLOCKED)
  *
  * The "high-performance CPU" flag checks for ARM i8mm and dotprod
  * instructions. These CPU features meaningfully accelerate LLM inference
@@ -153,6 +167,9 @@ fun selectSlmForDevice(device: DeviceCapabilities.DeviceInfo): SlmTier? {
         // Tier 5: Qwen3-0.6B Q8_0 (2.5GB+ RAM)
         ram >= 2.5f -> SlmTier.QWEN3_0_6B_Q8_0
 
+        // Tier 6: Qwen3-0.6B Q4_K_M (2.2GB+ RAM)
+        ram >= 2.2f -> SlmTier.QWEN3_0_6B_Q4_K_M
+
         else -> null
     }
 }
@@ -181,6 +198,8 @@ fun explainTierSelection(
                 "Selected — balanced size/quality (4-bit quant)"
             tier == SlmTier.QWEN3_0_6B_Q8_0 ->
                 "Selected — lightweight fallback for low-RAM devices"
+            tier == SlmTier.QWEN3_0_6B_Q4_K_M ->
+                "Selected — compact starter model for ultra-low-RAM devices"
             else -> "Selected — auto-picked based on hardware"
         }
     }

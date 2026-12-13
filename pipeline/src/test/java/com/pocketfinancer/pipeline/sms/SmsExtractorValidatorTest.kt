@@ -144,7 +144,7 @@ class SmsExtractorValidatorTest {
             )
             assertEquals(UnicodeScalarSpan(0, 9, "INR 75.00"), posted.amount.evidence)
             assertEquals(UnicodeScalarSpan(10, 17, "debited"), posted.direction.evidence)
-            assertEquals(UnicodeScalarSpan(18, 24, "XX1234"), posted.account.evidence)
+            assertEquals(UnicodeScalarSpan(18, 24, "XX1234"), posted.account?.evidence)
         }
     }
 
@@ -186,7 +186,7 @@ class SmsExtractorValidatorTest {
             SmsExtractorValidator.validate(tieBreakRaw, multiSource)
         )
         assertEquals(UnicodeScalarSpan(0, 10, "INR 100.00"), tieResult.amount.evidence)
-        assertEquals(UnicodeScalarSpan(50, 56, "XX1234"), tieResult.account.evidence)
+        assertEquals(UnicodeScalarSpan(50, 56, "XX1234"), tieResult.account?.evidence)
 
         // Offset 19 is closer to second occurrence at 36 than first at 0.
         val nearestSecondRaw =
@@ -195,7 +195,7 @@ class SmsExtractorValidatorTest {
             SmsExtractorValidator.validate(nearestSecondRaw, multiSource)
         )
         assertEquals(UnicodeScalarSpan(36, 46, "INR 100.00"), nearestResult.amount.evidence)
-        assertEquals(UnicodeScalarSpan(24, 30, "XX1234"), nearestResult.account.evidence)
+        assertEquals(UnicodeScalarSpan(24, 30, "XX1234"), nearestResult.account?.evidence)
 
         // Non-BMP emoji: model sends UTF-16 indices (off by +1) and relaxed mode recovers exact scalar offsets.
         val emojiSource = "Alert 💳: INR 1,250.00 debited from a/c XX1234 at Café."
@@ -206,7 +206,7 @@ class SmsExtractorValidatorTest {
         )
         assertEquals(UnicodeScalarSpan(9, 21, "INR 1,250.00"), emojiResult.amount.evidence)
         assertEquals(UnicodeScalarSpan(22, 29, "debited"), emojiResult.direction.evidence)
-        assertEquals(UnicodeScalarSpan(39, 45, "XX1234"), emojiResult.account.evidence)
+        assertEquals(UnicodeScalarSpan(39, 45, "XX1234"), emojiResult.account?.evidence)
         assertEquals(UnicodeScalarSpan(49, 53, "Café"), emojiResult.counterparty?.evidence)
 
         // Overlapping scan, flexible casefold, and malformed checks via UnicodeScalarSpans.resolve
@@ -624,7 +624,7 @@ class SmsExtractorValidatorTest {
             UnicodeScalarSpans.slice(source, normalized.amountEvidence.start, normalized.amountEvidence.end)
         )
         assertEquals("was   DEBITED", normalized.directionEvidence.text)
-        assertEquals("A/c   *4321", normalized.accountEvidence.text)
+        assertEquals("A/c   *4321", normalized.accountEvidence?.text)
         assertEquals("Cafe\n  Mart", normalized.counterpartyEvidence?.text)
         assertEquals("cafe mart", normalized.counterparty)
 
@@ -639,8 +639,8 @@ class SmsExtractorValidatorTest {
         val amountEnd = normalized.amountEvidence.end
         val dirStart = normalized.directionEvidence.start
         val dirEnd = normalized.directionEvidence.end
-        val acctStart = normalized.accountEvidence.start
-        val acctEnd = normalized.accountEvidence.end
+        val acctStart = normalized.accountEvidence!!.start
+        val acctEnd = normalized.accountEvidence!!.end
         val strictCaseMismatch =
             """{"decision":"posted","amount":{"value":"1250.00","currency":"INR","evidence":{"start_scalar":$amountStart,"end_scalar":$amountEnd,"text":"inr\n  1,250.00"}},"direction":{"value":"debit","evidence":{"start_scalar":$dirStart,"end_scalar":$dirEnd,"text":"was   DEBITED"}},"account":{"reference":"*4321","evidence":{"start_scalar":$acctStart,"end_scalar":$acctEnd,"text":"A/c   *4321"}},"counterparty":null}"""
         assertEquals(

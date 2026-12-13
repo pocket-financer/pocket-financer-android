@@ -7,10 +7,12 @@ import org.json.JSONObject
 
 class StructuralSmsAnalyzer {
     private val money = Regex(
-        "(?<![A-Za-z])(?:(?<code>AED|AUD|CAD|CHF|EUR|GBP|INR|JPY|SGD|USD)|" +
-            "(?<marker>₹|Rs\\.?|INR))\\s*[:.-]?\\s*" +
-            "(?<number>(?:\\d{1,3}(?:,\\d{2})+,\\d{3}|" +
-            "\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{1,3})?)",
+        "(?<![A-Za-z])(?:(?<code>AED|AUD|BRL|CAD|CHF|CNY|CZK|DKK|EUR|GBP|HKD|HUF|IDR|ILS|INR|JPY|KRW|MXN|MYR|NOK|NZD|PHP|PLN|RON|SAR|SEK|SGD|THB|TRY|TWD|USD|VND|ZAR)|" +
+            "(?<marker>₹|€|£|¥|₪|₩|₱|฿|₺|₫|zł|Rs\\.?|INR|A\\$|AU\\$|C\\$|CA\\$|HK\\$|NZ\\$|R\\$|S\\$|NT\\$|Fr\\.|RM|kr|\\$))\\s*[:.-]?\\s*" +
+            "(?<number>(?:\\d{1,3}(?:\\.\\d{3})+,\\d{1,3}|" +
+            "\\d{1,3}(?:[ \\u00a0\\u202f]\\d{3})+(?:[.,]\\d{1,3})?|" +
+            "\\d{1,3}(?:,\\d{2})+,\\d{3}|" +
+            "\\d{1,3}(?:,\\d{3})+|\\d+)(?:[.,]\\d{1,3})?)",
         RegexOption.IGNORE_CASE
     )
     private val directions = listOf(
@@ -123,7 +125,7 @@ class StructuralSmsAnalyzer {
     ): SmsAnalysis {
         val sourceHash = SmsProcessingStore.sha256(source)
         val analysisIdentity = operationId + "\u0000" + sourceHash + "\u0000" +
-            configurationHash + "\u0000pocketfinancer.structural-sms-analyzer/2"
+            configurationHash + "\u0000pocketfinancer.structural-alert-analyzer/3"
         val analysisId = SmsProcessingStore.sha256(analysisIdentity).take(24)
         val structuralView = SmsStructuralView(source)
         val clauses = StructuralClauseSegmenter.split(source)
@@ -273,6 +275,8 @@ class StructuralSmsAnalyzer {
         }
         if (directionsFound.isNotEmpty()) reasons += "completed_direction_candidate_present"
         if (source.isBlank()) reasons += "invalid_input"
+        val referenceIds = extractReferenceIds(source, structuralView)
+        val embeddedTimestamps = extractEmbeddedTimestamps(source, structuralView)
         val annotations = clauseAnnotations(structuralView, clauses, candidates, cues)
         return SmsAnalysis(
             analysisId = analysisId,
@@ -291,7 +295,9 @@ class StructuralSmsAnalyzer {
             sourceTimestampEpochMs = sourceTimestampEpochMs,
             sourceTimestampProvenance = sourceTimestampProvenance,
             unicodeDatabaseVersion = "14.0.0",
-            clauseAnnotations = annotations
+            clauseAnnotations = annotations,
+            referenceIds = referenceIds,
+            embeddedTimestamps = embeddedTimestamps
         )
     }
 
@@ -397,7 +403,8 @@ class StructuralSmsAnalyzer {
     private fun currencyContextHash(primaryCurrency: String, enabledProfiles: List<String>): String {
         val profiles = JSONArray()
         enabledProfiles.forEach { profileId ->
-            profiles.put(JSONObject().put("profile_id", profileId).put("revision", 1))
+            val rev = if (profileId == "core-en") 2 else 1
+            profiles.put(JSONObject().put("profile_id", profileId).put("revision", rev))
         }
         return SmsProcessingStore.sha256(
             CanonicalAndroidJson.stringify(
@@ -405,6 +412,118 @@ class StructuralSmsAnalyzer {
                     .put("primary_currency", primaryCurrency)
                     .put("profiles", profiles)
             )
+        )
+    }
+
+    private fun extractReferenceIds(
+        source: String,
+        structuralView: SmsStructuralView
+    ): List<SmsReferenceId> {
+        val items = mutableListOf<SmsReferenceId>()
+        val seenSpans = mutableSetOf<Triple<Int, Int, String>>()
+        for (match in structuralView.findAll(LABELED_REF_PATTERN)) {
+            val evidence = match.evidence("value") ?: continue
+            val rawValue = evidence.text
+            if (rawValue.none { it.isDigit() }) continue
+            val label = match.normalizedGroup("label")?.lowercase(Locale.ROOT).orEmpty()
+            val normalizedValue = rawValue.uppercase(Locale.ROOT)
+            val refType = when {
+                normalizedValue.length == 12 && normalizedValue.all { it.isDigit() } -> "utr_12d"
+                "rrn" in label -> "rrn"
+                "txn" in label || "transaction" in label -> "txn_id"
+                else -> "ref_no"
+            }
+            val key = Triple(evidence.startCodePoint, evidence.endCodePoint, normalizedValue)
+            if (seenSpans.add(key)) {
+                items += SmsReferenceId(refType, normalizedValue, evidence)
+            }
+        }
+        for (match in structuralView.findAll(SLASH_UTR_PATTERN)) {
+            val evidence = match.evidence("value") ?: continue
+            val normalizedValue = evidence.text
+            val key = Triple(evidence.startCodePoint, evidence.endCodePoint, normalizedValue)
+            if (seenSpans.add(key)) {
+                items += SmsReferenceId("utr_12d", normalizedValue, evidence)
+            }
+        }
+        return items.sortedWith(
+            compareBy({ it.evidence.startCodePoint }, { it.evidence.endCodePoint })
+        )
+    }
+
+    private fun extractEmbeddedTimestamps(
+        source: String,
+        structuralView: SmsStructuralView
+    ): List<SmsEmbeddedTimestamp> {
+        val results = mutableListOf<SmsEmbeddedTimestamp>()
+        val covered = mutableListOf<Pair<Int, Int>>()
+        fun tryAdd(evidence: SmsEvidenceSpan, iso: String, epochMs: Long?, precision: String) {
+            if (covered.any { (s, e) -> evidence.startCodePoint < e && evidence.endCodePoint > s }) {
+                return
+            }
+            covered += evidence.startCodePoint to evidence.endCodePoint
+            results += SmsEmbeddedTimestamp(
+                rawText = evidence.text,
+                normalizedIso = iso,
+                epochMs = epochMs,
+                precision = precision,
+                evidence = evidence
+            )
+        }
+        for (match in structuralView.findAll(ISO_DATETIME_REGEX)) {
+            val evidence = match.evidence() ?: continue
+            val iso = evidence.text
+            val parsedEpoch = runCatching {
+                val instant = if (iso.endsWith("Z") || Regex("[+-]\\d{2}:?\\d{2}$").containsMatchIn(iso)) {
+                    java.time.OffsetDateTime.parse(iso.replace(' ', 'T')).toInstant()
+                } else {
+                    java.time.LocalDateTime.parse(iso.replace(' ', 'T'))
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .toInstant()
+                }
+                instant.toEpochMilli()
+            }.getOrNull()
+            tryAdd(evidence, iso, parsedEpoch, "datetime")
+        }
+        for (pattern in listOf(DMY_DATETIME_REGEX, DMONY_DATETIME_REGEX)) {
+            for (match in structuralView.findAll(pattern)) {
+                val evidence = match.evidence() ?: continue
+                val d = match.normalizedGroup("d")?.toIntOrNull() ?: continue
+                val m = match.normalizedGroup("m")?.toIntOrNull()
+                    ?: MONTH_MAP[match.normalizedGroup("mon")?.lowercase(Locale.ROOT)] ?: continue
+                val yStr = match.normalizedGroup("y") ?: continue
+                val y = if (yStr.length == 2) 2000 + yStr.toInt() else yStr.toIntOrNull() ?: continue
+                val rawH = match.normalizedGroup("H")?.toIntOrNull() ?: continue
+                val min = match.normalizedGroup("M")?.toIntOrNull() ?: continue
+                val sec = match.normalizedGroup("S")?.toIntOrNull() ?: 0
+                val ampm = match.normalizedGroup("ampm")?.lowercase(Locale.ROOT)
+                val h = when (ampm) {
+                    "am" -> if (rawH == 12) 0 else rawH
+                    "pm" -> if (rawH == 12) 12 else rawH + 12
+                    else -> rawH
+                }
+                val ldt = runCatching { java.time.LocalDateTime.of(y, m, d, h, min, sec) }.getOrNull()
+                    ?: continue
+                val epoch = ldt.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                tryAdd(evidence, ldt.toString(), epoch, "datetime")
+            }
+        }
+        for (match in structuralView.findAll(TIME_ONLY_AT_REGEX)) {
+            val evidence = match.evidence("time") ?: continue
+            val rawH = match.normalizedGroup("H")?.toIntOrNull() ?: continue
+            val min = match.normalizedGroup("M")?.toIntOrNull() ?: continue
+            val sec = match.normalizedGroup("S")?.toIntOrNull() ?: 0
+            val ampm = match.normalizedGroup("ampm")?.lowercase(Locale.ROOT)
+            val h = when (ampm) {
+                "am" -> if (rawH == 12) 0 else rawH
+                "pm" -> if (rawH == 12) 12 else rawH + 12
+                else -> rawH
+            }
+            val lt = runCatching { java.time.LocalTime.of(h, min, sec) }.getOrNull() ?: continue
+            tryAdd(evidence, lt.toString(), null, "time_only")
+        }
+        return results.sortedWith(
+            compareBy({ it.evidence.startCodePoint }, { it.evidence.endCodePoint })
         )
     }
 
@@ -451,6 +570,39 @@ class StructuralSmsAnalyzer {
         )
         val COUNTERPARTY_STOP_WORDS = setOf(
             "your", "the", "a", "an", "account", "card", "bank", "a/c", "acct"
+        )
+        val LABELED_REF_PATTERN = Regex(
+            "\\b(?<label>upi\\s*ref(?:\\s*no\\.?)?|utr(?:\\s*no\\.?)?|rrn|" +
+                "imps\\s*ref(?:\\s*no\\.?)?|neft\\s*ref(?:\\s*no\\.?)?|" +
+                "txn\\s*(?:id|no\\.?|ref)|transaction\\s*(?:id|ref|no\\.?)|" +
+                "ref(?:erence)?(?:\\s*(?:no\\.?|id|#))?)" +
+                "\\s*(?::|#|-|\\bis\\b)?\\s*(?<value>[A-Z0-9]{6,32})\\b",
+            RegexOption.IGNORE_CASE
+        )
+        val SLASH_UTR_PATTERN = Regex(
+            "\\b(?:upi|imps)\\s*[/:]\\s*(?<value>\\d{12})\\b",
+            RegexOption.IGNORE_CASE
+        )
+        val MONTH_MAP = mapOf(
+            "jan" to 1, "january" to 1, "feb" to 2, "february" to 2, "mar" to 3, "march" to 3,
+            "apr" to 4, "april" to 4, "may" to 5, "jun" to 6, "june" to 6, "jul" to 7, "july" to 7,
+            "aug" to 8, "august" to 8, "sep" to 9, "sept" to 9, "september" to 9,
+            "oct" to 10, "october" to 10, "nov" to 11, "november" to 11, "dec" to 12, "december" to 12
+        )
+        val ISO_DATETIME_REGEX = Regex(
+            "\\b(?<y>\\d{4})-(?<m>\\d{2})-(?<d>\\d{2})[T ](?<H>\\d{2}):(?<M>\\d{2})(?::(?<S>\\d{2}))?(?<tz>Z|[+-]\\d{2}:?\\d{2})?\\b"
+        )
+        val DMY_DATETIME_REGEX = Regex(
+            "\\b(?<d>\\d{1,2})[/-](?<m>\\d{1,2})[/-](?<y>\\d{2,4})(?:,?\\s+|\\s+at\\s+)(?<H>\\d{1,2}):(?<M>\\d{2})(?::(?<S>\\d{2}))?(?:\\s*(?<ampm>am|pm))?\\b",
+            RegexOption.IGNORE_CASE
+        )
+        val DMONY_DATETIME_REGEX = Regex(
+            "\\b(?<d>\\d{1,2})[-\\s](?<mon>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[-\\s](?<y>\\d{2,4})(?:,?\\s+|\\s+at\\s+)(?<H>\\d{1,2}):(?<M>\\d{2})(?::(?<S>\\d{2}))?(?:\\s*(?<ampm>am|pm))?\\b",
+            RegexOption.IGNORE_CASE
+        )
+        val TIME_ONLY_AT_REGEX = Regex(
+            "(?:\\b(?:at|time)\\s*[: ]?|@\\s*)(?<time>(?<H>\\d{1,2}):(?<M>\\d{2})(?::(?<S>\\d{2}))?(?:\\s*(?<ampm>am|pm))?)\\b",
+            RegexOption.IGNORE_CASE
         )
     }
 }

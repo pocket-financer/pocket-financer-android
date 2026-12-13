@@ -11,14 +11,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.pocketfinancer.data.db.dao.AccountDao
+import com.pocketfinancer.data.db.dao.MonitoredAppDao
 import com.pocketfinancer.data.db.dao.QueuedSmsCandidateDao
 import com.pocketfinancer.data.db.dao.SmsProcessingDao
 import com.pocketfinancer.data.db.dao.TransactionDao
+import com.pocketfinancer.data.db.dao.TransactionLinkedSourceDao
 import com.pocketfinancer.data.db.dao.TransactionRevisionDao
 import com.pocketfinancer.data.db.entity.AccountAliasEntity
 import com.pocketfinancer.data.db.entity.AccountEntity
 import com.pocketfinancer.data.db.entity.AdmittedSmsSourceEntity
 import com.pocketfinancer.data.db.entity.LegacyTransactionSnapshotEntity
+import com.pocketfinancer.data.db.entity.MonitoredAppEntity
 import com.pocketfinancer.data.db.entity.QueuedSmsCandidateEntity
 import com.pocketfinancer.data.db.entity.SmsPersistenceDecisionEntity
 import com.pocketfinancer.data.db.entity.SmsProcessingAnalysisEntity
@@ -32,6 +35,7 @@ import com.pocketfinancer.data.db.entity.SmsSourceMetadataEventEntity
 import com.pocketfinancer.data.db.entity.SmsTraceImportReceiptEntity
 import com.pocketfinancer.data.db.entity.SmsUserFeedbackEventEntity
 import com.pocketfinancer.data.db.entity.TransactionEntity
+import com.pocketfinancer.data.db.entity.TransactionLinkedSourceEntity
 import com.pocketfinancer.data.db.entity.TransactionRevisionEntity
 import com.pocketfinancer.data.model.SmsSourceIdentity
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -65,9 +69,11 @@ import javax.inject.Singleton
         TransactionRevisionEntity::class,
         AccountAliasEntity::class,
         LegacyTransactionSnapshotEntity::class,
-        SmsTraceImportReceiptEntity::class
+        SmsTraceImportReceiptEntity::class,
+        TransactionLinkedSourceEntity::class,
+        MonitoredAppEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -76,6 +82,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun queuedSmsCandidateDao(): QueuedSmsCandidateDao
     abstract fun smsProcessingDao(): SmsProcessingDao
     abstract fun transactionRevisionDao(): TransactionRevisionDao
+    abstract fun transactionLinkedSourceDao(): TransactionLinkedSourceDao
+    abstract fun monitoredAppDao(): MonitoredAppDao
 
     companion object {
         private const val DB_NAME = "pocketfinancer.db"
@@ -559,6 +567,104 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds multi-channel source metadata (`sourceChannel`, `sourceAppPackage`,
+         * `sourceAppDisplayName`, `sourceTitle`), `accountKind` on `accounts`,
+         * `transaction_linked_sources` for cross-source evidence & tombstone
+         * permanence, and `monitored_apps` for Play-Store-safe notification intake.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `sms_admitted_sources` ADD COLUMN `sourceChannel` TEXT NOT NULL DEFAULT 'sms'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `sms_admitted_sources` ADD COLUMN `sourceAppPackage` TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE `sms_admitted_sources` ADD COLUMN `sourceAppDisplayName` TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE `sms_admitted_sources` ADD COLUMN `sourceTitle` TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE `queued_sms_candidates` ADD COLUMN `sourceChannel` TEXT NOT NULL DEFAULT 'sms'"
+                )
+                db.execSQL(
+                    "ALTER TABLE `queued_sms_candidates` ADD COLUMN `sourceAppPackage` TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE `queued_sms_candidates` ADD COLUMN `sourceAppDisplayName` TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE `queued_sms_candidates` ADD COLUMN `sourceTitle` TEXT"
+                )
+                db.execSQL(
+                    "ALTER TABLE `accounts` ADD COLUMN `accountKind` TEXT NOT NULL DEFAULT 'bank_account'"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `transaction_linked_sources` (
+                        `id` TEXT NOT NULL,
+                        `transactionId` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `operationId` TEXT,
+                        `stableEventId` TEXT NOT NULL,
+                        `sourceChannel` TEXT NOT NULL,
+                        `sourceConnector` TEXT NOT NULL,
+                        `sourceMessageId` TEXT NOT NULL,
+                        `sourceProviderMessageId` TEXT,
+                        `sourceFingerprint` TEXT NOT NULL,
+                        `sourceAlternateFingerprint` TEXT,
+                        `sourceAppPackage` TEXT,
+                        `sourceAppDisplayName` TEXT,
+                        `sourceTitle` TEXT,
+                        `sender` TEXT NOT NULL,
+                        `rawMessage` TEXT NOT NULL,
+                        `occurredAt` INTEGER NOT NULL,
+                        `linkedAt` INTEGER NOT NULL,
+                        `linkReason` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transaction_linked_sources_transactionId` " +
+                        "ON `transaction_linked_sources` (`transactionId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transaction_linked_sources_sourceId` " +
+                        "ON `transaction_linked_sources` (`sourceId`)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_transaction_linked_sources_transactionId_sourceId` " +
+                        "ON `transaction_linked_sources` (`transactionId`, `sourceId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_transaction_linked_sources_sourceConnector_sourceMessageId` " +
+                        "ON `transaction_linked_sources` (`sourceConnector`, `sourceMessageId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `monitored_apps` (
+                        `packageName` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `autoMatchedFromCatalog` INTEGER NOT NULL,
+                        `userModified` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`packageName`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_monitored_apps_enabled` " +
+                        "ON `monitored_apps` (`enabled`)"
+                )
+            }
+        }
+
         private fun createNativeSmsTables(db: SupportSQLiteDatabase) {
             val statements = listOf(
                 """
@@ -847,7 +953,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_5_6,
                     MIGRATION_6_7,
                     MIGRATION_7_8,
-                    MIGRATION_8_9
+                    MIGRATION_8_9,
+                    MIGRATION_9_10
                 )
 
             return builder.build()

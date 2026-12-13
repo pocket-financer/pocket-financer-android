@@ -29,24 +29,29 @@ class SmsContractAssetIntegrityException(cause: Throwable? = null) :
 }
 
 /**
- * Verifies and loads the unified `pocketfinancer.sms-pipeline/1` contract assets
+ * Verifies and loads the unified `pocketfinancer.alert-pipeline/2` contract assets
  * synchronized from `pocket-financer-intelligence`.
  */
 object SmsContractAssets {
     const val ASSET_ROOT = "sms_processing"
     const val MANIFEST_CONTRACT = "pocketfinancer.contract-release-manifest/1"
-    const val RELEASE_ID = "pocketfinancer.sms-pipeline/1"
-    const val PERSISTENCE_POLICY_CONTRACT = "pocketfinancer.persistence-policy/1"
-    const val PROCESSING_CONFIG_CONTRACT = "pocketfinancer.sms-pipeline/1"
+    const val RELEASE_ID = "pocketfinancer.alert-pipeline/2"
+    const val PERSISTENCE_POLICY_CONTRACT = "pocketfinancer.persistence-policy/2"
+    const val PROCESSING_CONFIG_CONTRACT = "pocketfinancer.alert-pipeline/2"
     const val REVIEW_CASE_CONTRACT = "pocketfinancer.review-case/2"
     const val PROCESSING_RESULT_CONTRACT = "pocketfinancer.processing-result/3"
     const val PROCESSING_TRACE_CONTRACT = "pocketfinancer.processing-trace/3"
+    const val EXTRACTOR_INPUT_CONTRACT = "pocketfinancer.alert-extractor-input/2"
+    const val EXTRACTOR_OUTPUT_CONTRACT = "pocketfinancer.alert-extractor/2"
+    const val ANALYSIS_CONTRACT = "pocketfinancer.alert-analysis/3"
+    const val ACCOUNT_RESOLUTION_PROFILE_CONTRACT = "pocketfinancer.account-resolution-profile/2"
     const val DUPLICATE_WINDOW_MS = 300_000L
 
     const val PROMPT_PATH = "prompts/sms-extractor.txt"
     const val GRAMMAR_PATH = "grammars/sms-extractor.gbnf"
     const val CURRENCY_PROFILE_PATH = "profiles/currency.json"
     const val ACCOUNT_RESOLUTION_PROFILE_PATH = "profiles/account-resolution.json"
+    const val APP_CATALOG_PROFILE_PATH = "profiles/app-catalog.json"
     const val EXTRACTOR_VALIDATION_PROFILE_PATH = "profiles/extractor-validation.json"
     const val PERSISTENCE_POLICY_PROFILE_PATH = "profiles/persistence-policy.json"
     const val REASON_CODES_PROFILE_PATH = "profiles/reason-codes.json"
@@ -54,9 +59,9 @@ object SmsContractAssets {
     const val PROFILE_INDIA_PATH = "profiles/india.json"
 
     const val MANIFEST_SHA256 =
-        "c8a2b1ee0e41b7a6d5bc4b3f67f8479a471c54919f52592821e35dfd1014e066"
-    const val EXPECTED_MANIFEST_ARTIFACT_COUNT = 19
-    const val EXPECTED_ANDROID_ARTIFACT_COUNT = 17
+        "174bfe7f8b2182cd2c4200b34ea05d40762dcd20f42dcf2d28ed24d0fc55bba4"
+    const val EXPECTED_MANIFEST_ARTIFACT_COUNT = 20
+    const val EXPECTED_ANDROID_ARTIFACT_COUNT = 18
 
     private val IOS_ONLY_PATHS = setOf(
         "prompts/apple-fm-sms-extractor.txt",
@@ -65,37 +70,39 @@ object SmsContractAssets {
 
     private val EXPECTED_ANDROID_SHA256_BY_PATH = mapOf(
         "grammars/sms-extractor.gbnf" to
-            "11672e2b7ce54dff57ea061572f8c0bfa37c12b066b4d0aa4f13756afce0507d",
+            "ea57b32f71d75bd5ae0def1f6b5d71532a93c5614cc780dacbbf90f93de3181d",
         "profiles/account-resolution.json" to
-            "a1e0f1ccba9ea377e30ba22f79d219dc0b598a9d5c0135e20f05d16008367687",
+            "775303f365c2a03fb94ef67b541116852937110fd8421acb846f01d3962863e6",
+        "profiles/app-catalog.json" to
+            "24ba4027e5b00edda63a22048cec757f2c48c6f91d79e0add9055e6a219dc88a",
         "profiles/core-en.json" to
-            "c9f7b95ce70528d4b564458e320a8788fdf2076ffb55d1d80e80687c48d48b52",
+            "29a4b6f5dd6e98797b6e1bb48a3aadb9e91fe59f7444c3d994c5468c72260c1e",
         "profiles/currency.json" to
-            "cb5d991a5ade283f6b2406e4427a2fd1bf5468f67ab6f573f6eb97b4c5919c78",
+            "94fa159566f49ba8eb61e3c76b5a325b75b32bac73a866988d26e64b15741ac1",
         "profiles/extractor-validation.json" to
-            "06583181b1102803ae489efa8cd65529409670607bd532043142b388b45229f9",
+            "dcb681af9dd9a5dad478c64c752a392a7dafb5992cac435d075d4d8e6f2e45f3",
         "profiles/india.json" to
             "1cb1a4d7431bb9fe141aa90d45bb3820a115942123668eb4efd6522a73ed0156",
         "profiles/persistence-policy.json" to
-            "8dd1415ad1d238112aec5a9b25d2c0a52ac9280bc9307133c9c9df28129ace5f",
+            "8ba6f01e0277147d5873d9f9fa80c07f0b690a85986cb56e4847e62f33bcd745",
         "profiles/reason-codes.json" to
-            "27b1b8692db08491775e3b331a63d7a8dc1b81e42622e789284e4b121e66aaab",
+            "11698aef623017f2f67b10bd2bc0f9bb4015082e8d2a53b35654de3637757f97",
         "prompts/sms-extractor.txt" to
-            "2903d1b1a31327f7980322d4825820723af6fc1964b6b95f395cc9f258ae4dbc",
+            "f061ea0198d8eddcb3863d7a4b0bb659c7a6c66f7124b1b1165acf8fd189403f",
         "schemas/processing-config.schema.json" to
-            "ef8b8293b1d13d2992498ab023d642d0a1e35f0da9a6e0542fa722d5a7e2da79",
+            "41fb2cd79f3a86554a684df78f0e91095760e638518eb24fdb623e9dc9d73d90",
         "schemas/processing-result.schema.json" to
-            "0768bcb68dbae58e25d726467b108f6ba1f06267e1efbbc0fe37bff1b5dbf369",
+            "f6496ff69548a47ab5114ef0fb7264f45ba045c73c9203ed683e42cb206e2dd8",
         "schemas/processing-trace.schema.json" to
             "8d7c5ceebe19c465c3a5984f8c7253b6829d19a46a3e70452d54518b9d6b1c4c",
         "schemas/review-case.schema.json" to
-            "50f65a5ef03155d764b33e2f645d4fd3447015b240768d5567f53f504308de88",
+            "01cb40d1cf1efd49055d57f3937e967761f2f04a9a0c16294b6abbc50b59f1b1",
         "schemas/sms-analysis.schema.json" to
-            "359b32c0ea9055aec2aaa2ab475dbc3e1316113f260cd4c5b8af48c6258c1ffe",
+            "a31a8152e4b62154b79a476f495bdb651d415762b336803589c8620f7712feab",
         "schemas/sms-extractor-input.schema.json" to
-            "ad0d4addff4b201fdaa7dc6265db3bff0f378dad2dea91b2309605d6fdbc8cc4",
+            "f8c9d8fc61dd5328ea2bfada00001343ba19bd6e04b7cc60e4cdc4ccd67f7eef",
         "schemas/sms-extractor.schema.json" to
-            "4e7b2b05c26f85e27c28c482f5323c5278aeb76cfbf5d8e3e382d24db4458267",
+            "0de300bc425c57ab972b04acc956b5309afa818e1cf4fda32f7948834eae0bb1",
         "schemas/user-feedback.schema.json" to
             "8e902e1111f1f5c15fa8487895f83035e33a5048b50252a9c557e24f449d4fc2"
     )

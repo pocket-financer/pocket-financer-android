@@ -29,8 +29,8 @@ class DeviceCapabilitiesTest {
     @Test
     fun `ramTierFor enforces BLOCKED, WARNING, and OK thresholds`() {
         assertEquals(DeviceCapabilities.RamTier.BLOCKED, capabilities.ramTierFor(1.0f))
-        assertEquals(DeviceCapabilities.RamTier.BLOCKED, capabilities.ramTierFor(2.4999f))
-        assertEquals(DeviceCapabilities.RamTier.WARNING, capabilities.ramTierFor(2.5f))
+        assertEquals(DeviceCapabilities.RamTier.BLOCKED, capabilities.ramTierFor(2.1999f))
+        assertEquals(DeviceCapabilities.RamTier.WARNING, capabilities.ramTierFor(2.2f))
         assertEquals(DeviceCapabilities.RamTier.WARNING, capabilities.ramTierFor(3.49f))
         assertEquals(DeviceCapabilities.RamTier.OK, capabilities.ramTierFor(3.5f))
         assertEquals(DeviceCapabilities.RamTier.OK, capabilities.ramTierFor(8.0f))
@@ -89,7 +89,7 @@ class DeviceCapabilitiesTest {
     @Test
     fun `capability constants match documented hardware gates`() {
         assertEquals(1_900_000_000L, DeviceCapabilities.MODEL_SIZE_BYTES)
-        assertEquals(2.5f, DeviceCapabilities.RAM_BLOCK_GB)
+        assertEquals(2.2f, DeviceCapabilities.RAM_BLOCK_GB)
         assertEquals(3.5f, DeviceCapabilities.RAM_WARN_GB)
     }
 }

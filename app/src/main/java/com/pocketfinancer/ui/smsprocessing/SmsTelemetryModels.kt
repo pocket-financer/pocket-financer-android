@@ -376,10 +376,15 @@ object SmsTelemetryPresenter {
     }
 }
 
-private fun SyncSmsItem.telemetrySource(): SmsTelemetrySource =
-    if (hasDiagnosticSourceEvidence()) {
+private fun SyncSmsItem.telemetrySource(): SmsTelemetrySource {
+    val label = formatAlertProvenanceLabel(
+        channel = sourceChannel,
+        appDisplayName = sourceAppDisplayName,
+        sender = sender
+    )
+    return if (hasDiagnosticSourceEvidence()) {
         SmsTelemetrySource.Available(
-            sender = sender,
+            sender = label,
             body = body
         )
     } else {
@@ -393,6 +398,28 @@ private fun SyncSmsItem.telemetrySource(): SmsTelemetrySource =
             }
         )
     }
+}
+
+internal fun formatAlertProvenanceLabel(
+    channel: String?,
+    appDisplayName: String?,
+    sender: String
+): String {
+    val cleanSender = sender.trim()
+    val cleanApp = appDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+    return when (channel?.trim()?.lowercase(Locale.ROOT)) {
+        "android_notification" -> {
+            val label = cleanApp ?: cleanSender.ifBlank { "App" }
+            "App Notification · $label"
+        }
+        "email_notification" -> {
+            val label = cleanApp ?: cleanSender.ifBlank { "Email" }
+            "Email Alert · $label"
+        }
+        "manual" -> "Manual Entry"
+        else -> cleanSender
+    }
+}
 
 private fun expiredManualTelemetry(
     target: SmsProcessingTarget.ManualRecent

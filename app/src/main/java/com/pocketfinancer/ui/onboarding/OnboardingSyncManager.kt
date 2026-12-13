@@ -128,7 +128,7 @@ class OnboardingSyncManager @Inject constructor(
                     isPreparingHistoricalModel = false,
                     activeHistoricalSms = null,
                     modelLoadError =
-                        "Confirm the approximately 700 MB model download first."
+                        "Confirm the approximately ${slm.sizeMb} MB model download first."
                 )
             )
             return

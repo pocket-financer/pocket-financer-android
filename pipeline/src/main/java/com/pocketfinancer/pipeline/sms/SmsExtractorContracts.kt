@@ -6,7 +6,7 @@ sealed interface SmsExtractorResult {
     data class Posted(
         val amount: ExtractedAmount,
         val direction: ExtractedDirection,
-        val account: ExtractedAccount,
+        val account: ExtractedAccount?,
         val counterparty: ExtractedCounterparty?
     ) : SmsExtractorResult
 }
@@ -37,8 +37,8 @@ data class NormalizedSmsExtraction(
     val currency: String,
     val currencyScale: Int,
     val direction: String,
-    val accountReference: String,
-    val accountEvidence: UnicodeScalarSpan,
+    val accountReference: String?,
+    val accountEvidence: UnicodeScalarSpan?,
     val counterparty: String?,
     val amountEvidence: UnicodeScalarSpan,
     val directionEvidence: UnicodeScalarSpan,

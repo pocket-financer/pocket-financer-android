@@ -99,6 +99,8 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     val colors = PocketFinancerTheme.colors
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var showEraseConfirmation by rememberSaveable { mutableStateOf(false) }
+    var showMonitoredAppsSheet by rememberSaveable { mutableStateOf(false) }
+    var showAccountsSheet by rememberSaveable { mutableStateOf(false) }
     val versionName = remember(context) { viewModel.appVersionName() }
 
     val smsPermissionLauncher = rememberLauncherForActivityResult(
@@ -173,8 +175,38 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         onCancelRecommendedUpgrade = viewModel::cancelRecommendedModelUpgrade,
         onRequestErase = { showEraseConfirmation = true },
         onGbnfGrammarChange = viewModel::setGbnfGrammarEnabled,
-        onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates
+        onStrictSpanCoordinatesChange = viewModel::setStrictSpanCoordinates,
+        onAppNotificationsCaptureChange = viewModel::setAppNotificationsEnabled,
+        onBankSmsEnabledChange = viewModel::setBankSmsEnabled,
+        onOpenNotificationListenerSettings = {
+            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        },
+        onOpenMonitoredApps = {
+            viewModel.refreshMonitoredApps()
+            showMonitoredAppsSheet = true
+        },
+        onRequestListenerRebind = viewModel::requestNotificationListenerRebind,
+        onResetSensitiveRedactionCount = viewModel::resetSensitiveRedactionDiagnostics,
+        onOpenAccountsManagement = { showAccountsSheet = true }
     )
+
+    if (showMonitoredAppsSheet) {
+        MonitoredAppsSheet(
+            apps = state.monitoredApps,
+            onToggleApp = viewModel::setMonitoredAppEnabled,
+            onRefreshInstalled = viewModel::refreshMonitoredApps,
+            onDismiss = { showMonitoredAppsSheet = false }
+        )
+    }
+
+    if (showAccountsSheet) {
+        AccountsManagementSheet(
+            accounts = state.accounts,
+            onRenameAccount = viewModel::renameAccount,
+            onMergeAccounts = viewModel::mergeAccounts,
+            onDismiss = { showAccountsSheet = false }
+        )
+    }
 
     if (showEraseConfirmation) {
         AlertDialog(
@@ -249,7 +281,14 @@ internal fun SettingsScreenContent(
     onCancelRecommendedUpgrade: () -> Unit = {},
     onRequestErase: () -> Unit = {},
     onGbnfGrammarChange: (Boolean) -> Unit = {},
-    onStrictSpanCoordinatesChange: (Boolean) -> Unit = {}
+    onStrictSpanCoordinatesChange: (Boolean) -> Unit = {},
+    onAppNotificationsCaptureChange: (Boolean) -> Unit = {},
+    onBankSmsEnabledChange: (Boolean) -> Unit = {},
+    onOpenNotificationListenerSettings: () -> Unit = {},
+    onOpenMonitoredApps: () -> Unit = {},
+    onRequestListenerRebind: () -> Unit = {},
+    onResetSensitiveRedactionCount: () -> Unit = {},
+    onOpenAccountsManagement: () -> Unit = {}
 ) {
     val colors = PocketFinancerTheme.colors
     Column(
@@ -277,15 +316,56 @@ internal fun SettingsScreenContent(
             onAppearanceModeSelected = onAppearanceModeSelected
         )
 
-        // 2. SMS & PERMISSIONS
+        // 2. ALERT CAPTURE CHANNELS & PERMISSIONS
         SmsAndPermissionsGroup(
             state = state,
             onSmsProcessingModeSelected = onSmsProcessingModeSelected,
             onDailySyncScheduleSelected = onDailySyncScheduleSelected,
             onRequestSmsPermissions = onRequestSmsPermissions,
             onRequestNotificationPermission = onRequestNotificationPermission,
-            onOpenAppSettings = onOpenAppSettings
+            onOpenAppSettings = onOpenAppSettings,
+            onAppNotificationsCaptureChange = onAppNotificationsCaptureChange,
+            onBankSmsEnabledChange = onBankSmsEnabledChange,
+            onOpenNotificationListenerSettings = onOpenNotificationListenerSettings,
+            onOpenMonitoredApps = onOpenMonitoredApps,
+            onRequestListenerRebind = onRequestListenerRebind,
+            onResetSensitiveRedactionCount = onResetSensitiveRedactionCount
         )
+
+        // ACCOUNTS MANAGEMENT
+        DirectionBSettingsSection(title = "ACCOUNTS") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onOpenAccountsManagement)
+                    .padding(14.dp)
+                    .testTag("settings-manage-accounts-row"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Manage Accounts (${state.accounts.size})",
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                    Text(
+                        text = "Rename accounts or merge duplicate sources",
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Text(
+                    text = "Manage →",
+                    color = colors.vermilion,
+                    style = AppTypography.eyebrowBold
+                )
+            }
+        }
 
         // 3. ON-DEVICE AI
         OnDeviceAiGroup(
@@ -583,7 +663,13 @@ private fun SmsAndPermissionsGroup(
     onDailySyncScheduleSelected: (Int, Int) -> Unit,
     onRequestSmsPermissions: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
-    onOpenAppSettings: () -> Unit
+    onOpenAppSettings: () -> Unit,
+    onAppNotificationsCaptureChange: (Boolean) -> Unit = {},
+    onBankSmsEnabledChange: (Boolean) -> Unit = {},
+    onOpenNotificationListenerSettings: () -> Unit = {},
+    onOpenMonitoredApps: () -> Unit = {},
+    onRequestListenerRebind: () -> Unit = {},
+    onResetSensitiveRedactionCount: () -> Unit = {}
 ) {
     val colors = PocketFinancerTheme.colors
     val context = LocalContext.current
@@ -611,7 +697,144 @@ private fun SmsAndPermissionsGroup(
         !state.notificationPermissionGranted ||
             (dailyModeSelected && !state.dailyPromptNotificationsHealthy)
 
-    DirectionBSettingsSection(title = "SMS & PERMISSIONS") {
+    DirectionBSettingsSection(title = "ALERT CAPTURE & PERMISSIONS") {
+        // Multi-channel toggles: App Notifications & Optional Bank SMS
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "App Notifications",
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                    Text(
+                        text = if (state.notificationAccessGranted) {
+                            if (state.notificationListenerConnected) {
+                                "Active · ${state.monitoredApps.count { it.enabled }} monitored apps"
+                            } else {
+                                "Granted · listener disconnected"
+                            }
+                        } else {
+                            "Notification access not granted yet"
+                        },
+                        color = if (state.notificationAccessGranted && state.notificationListenerConnected) {
+                            colors.green
+                        } else {
+                            colors.inkMuted
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp)
+                    )
+                }
+                Switch(
+                    checked = state.captureAppNotificationsEnabled,
+                    onCheckedChange = onAppNotificationsCaptureChange,
+                    modifier = Modifier.testTag("settings-app-notifications-switch")
+                )
+            }
+
+            if (state.captureAppNotificationsEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!state.notificationAccessGranted) {
+                        DirectionBSecondaryButton(
+                            label = "Allow Notification Access",
+                            onClick = onOpenNotificationListenerSettings,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings-notification-access-button")
+                        )
+                    } else if (!state.notificationListenerConnected) {
+                        DirectionBSecondaryButton(
+                            label = "Reconnect Alert Listener",
+                            onClick = onRequestListenerRebind,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings-reconnect-listener-button")
+                        )
+                    }
+                    DirectionBSecondaryButton(
+                        label = "Monitored Apps",
+                        onClick = onOpenMonitoredApps,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings-monitored-apps-button")
+                    )
+                }
+                if (state.sensitiveRedactionCount > 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${state.sensitiveRedactionCount} sensitive alert" +
+                                (if (state.sensitiveRedactionCount == 1) "" else "s") +
+                                " hidden by Android privacy lock",
+                            color = colors.inkMuted,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onResetSensitiveRedactionCount) {
+                            Text(
+                                text = "Clear",
+                                color = colors.inkMuted,
+                                style = AppTypography.eyebrow
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Bank SMS Alerts (Optional)",
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                    Text(
+                        text = if (state.bankSmsEnabled) {
+                            "Reading bank & card SMS alerts locally"
+                        } else {
+                            "Off — zero SMS permissions requested"
+                        },
+                        color = colors.inkMuted,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp)
+                    )
+                }
+                Switch(
+                    checked = state.bankSmsEnabled,
+                    onCheckedChange = onBankSmsEnabledChange,
+                    modifier = Modifier.testTag("settings-bank-sms-switch")
+                )
+            }
+        }
+
+        HorizontalDivider(thickness = DirectionBRadii.hairline, color = colors.rule)
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -732,8 +955,10 @@ private fun SmsAndPermissionsGroup(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PermissionStatusRow("Read messages", state.readSmsPermissionGranted)
-            PermissionStatusRow("Receive new alerts", state.receiveSmsPermissionGranted)
+            if (state.bankSmsEnabled) {
+                PermissionStatusRow("Read messages", state.readSmsPermissionGranted)
+                PermissionStatusRow("Receive new alerts", state.receiveSmsPermissionGranted)
+            }
             PermissionStatusRow(
                 "Background progress notifications",
                 state.notificationPermissionGranted
@@ -745,7 +970,7 @@ private fun SmsAndPermissionsGroup(
                 )
             }
 
-            if (!state.smsPermissionGranted) {
+            if (state.bankSmsEnabled && !state.smsPermissionGranted) {
                 Text(
                     text = "SMS access is incomplete. Historical scans need Read messages; automatic capture needs Receive new alerts.",
                     color = colors.vermilion,
@@ -784,7 +1009,7 @@ private fun SmsAndPermissionsGroup(
                 )
             }
 
-            if (!state.smsPermissionGranted || needsNotificationAttention) {
+            if ((state.bankSmsEnabled && !state.smsPermissionGranted) || needsNotificationAttention) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

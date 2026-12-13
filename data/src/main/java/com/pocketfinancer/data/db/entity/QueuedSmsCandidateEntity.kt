@@ -1,5 +1,6 @@
 package com.pocketfinancer.data.db.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -39,7 +40,12 @@ data class QueuedSmsCandidateEntity(
     val attemptCount: Int = 0,
     val lastError: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "'sms'")
+    val sourceChannel: String = "sms",
+    val sourceAppPackage: String? = null,
+    val sourceAppDisplayName: String? = null,
+    val sourceTitle: String? = null
 ) {
     companion object {
         const val STATE_PENDING = "pending"

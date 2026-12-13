@@ -5,13 +5,17 @@ import android.util.Log
 import com.pocketfinancer.SlmAppFlowCoordinator
 import com.pocketfinancer.SlmAppFlowLease
 import com.pocketfinancer.data.model.SmsSourceIdentity
+import com.pocketfinancer.data.repository.SmsIngestionRepository
 import com.pocketfinancer.hardware.DeviceCapabilities
 import com.pocketfinancer.hardware.resolveActiveSlmTier
 import com.pocketfinancer.inference.SlmLease
 import com.pocketfinancer.inference.SlmModelStorage
 import com.pocketfinancer.inference.SlmRuntime
 import com.pocketfinancer.inference.SlmRuntimeOwner
+import com.pocketfinancer.notifications.NotificationIngestionBridge
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.PipelineService
+import com.pocketfinancer.pipeline.sms.SmsPrefilter
 import com.pocketfinancer.setup.AdaptiveHistoryScanPolicy
 import com.pocketfinancer.setup.SetupActionableError
 import com.pocketfinancer.setup.SetupImportState
@@ -59,7 +63,12 @@ data class SyncSmsItem(
     ),
     var status: String,
     var parsedAmount: Double? = null,
-    var parsedMerchant: String? = null
+    var parsedMerchant: String? = null,
+    val sourceChannel: String = "sms",
+    val sourceAppPackage: String? = null,
+    val sourceAppDisplayName: String? = null,
+    val sourceTitle: String? = null,
+    val queuedCandidateKey: String? = null
 )
 
 internal val SOURCE_EVIDENCE_DISCARDED_STATUSES = setOf(
@@ -228,7 +237,7 @@ internal data class ManualSmsTelemetryOwner(
 }
 
 @Singleton
-class HomeSyncManager @Inject constructor(
+class HomeSyncManager private constructor(
     @ApplicationContext private val context: Context,
     private val smsRepository: SmsRepository,
     private val slmRuntime: SlmRuntime,
@@ -236,8 +245,63 @@ class HomeSyncManager @Inject constructor(
     private val modelStorage: SlmModelStorage,
     private val deviceCapabilities: DeviceCapabilities,
     private val setupImportStore: SetupImportStore,
-    private val pipelineService: PipelineService
+    private val pipelineService: PipelineService,
+    private val alertSourcePreferences: AlertSourcePreferences?,
+    private val notificationIngestionBridge: NotificationIngestionBridge?,
+    private val smsIngestionRepository: SmsIngestionRepository?,
+    @Suppress("UNUSED_PARAMETER") unusedMarker: Boolean
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        smsRepository: SmsRepository,
+        slmRuntime: SlmRuntime,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        modelStorage: SlmModelStorage,
+        deviceCapabilities: DeviceCapabilities,
+        setupImportStore: SetupImportStore,
+        pipelineService: PipelineService,
+        alertSourcePreferences: AlertSourcePreferences,
+        notificationIngestionBridge: NotificationIngestionBridge,
+        smsIngestionRepository: SmsIngestionRepository
+    ) : this(
+        context = context,
+        smsRepository = smsRepository,
+        slmRuntime = slmRuntime,
+        appFlowCoordinator = appFlowCoordinator,
+        modelStorage = modelStorage,
+        deviceCapabilities = deviceCapabilities,
+        setupImportStore = setupImportStore,
+        pipelineService = pipelineService,
+        alertSourcePreferences = alertSourcePreferences,
+        notificationIngestionBridge = notificationIngestionBridge,
+        smsIngestionRepository = smsIngestionRepository,
+        unusedMarker = false
+    )
+
+    internal constructor(
+        context: Context,
+        smsRepository: SmsRepository,
+        slmRuntime: SlmRuntime,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        modelStorage: SlmModelStorage,
+        deviceCapabilities: DeviceCapabilities,
+        setupImportStore: SetupImportStore,
+        pipelineService: PipelineService
+    ) : this(
+        context = context,
+        smsRepository = smsRepository,
+        slmRuntime = slmRuntime,
+        appFlowCoordinator = appFlowCoordinator,
+        modelStorage = modelStorage,
+        deviceCapabilities = deviceCapabilities,
+        setupImportStore = setupImportStore,
+        pipelineService = pipelineService,
+        alertSourcePreferences = null,
+        notificationIngestionBridge = null,
+        smsIngestionRepository = null,
+        unusedMarker = false
+    )
     private val historyScanPolicy = AdaptiveHistoryScanPolicy()
     /**
      * One operation boundary owns both provider reads and queue execution.
@@ -671,7 +735,12 @@ class HomeSyncManager @Inject constructor(
                     }
                     return@withLock
                 }
-                if (!smsRepository.hasPermissions()) {
+                val smsEnabled = alertSourcePreferences?.bankSmsEnabled?.value != false
+                val notificationsEnabled = alertSourcePreferences?.appNotificationsEnabled?.value != false
+                if (notificationsEnabled) {
+                    notificationIngestionBridge?.harvestActiveNotifications(forceManualSyncOnly = true)
+                }
+                if (smsEnabled && !smsRepository.hasPermissions()) {
                     publishRecentPermissionNeeded()
                     return@withLock
                 }
@@ -685,17 +754,18 @@ class HomeSyncManager @Inject constructor(
                     scanWindowDays = scanWindowDays,
                     nowMillis = System.currentTimeMillis()
                 )
-                val rawMessages = smsRepository.fetchHistory(
-                    daysBack = scanWindowDays,
-                    // Persisted coverage must describe a complete provider read,
-                    // not the first page of a potentially larger inbox window.
-                    limit = Int.MAX_VALUE,
-                    maxDate = providerMaxDate
-                )
+                val rawMessages = if (smsEnabled) {
+                    smsRepository.fetchHistory(
+                        daysBack = scanWindowDays,
+                        // Persisted coverage must describe a complete provider read,
+                        // not the first page of a potentially larger inbox window.
+                        limit = Int.MAX_VALUE,
+                        maxDate = providerMaxDate
+                    )
+                } else {
+                    emptyList()
+                }
                 ensureRunCanContinue(runId)
-                // Do not let legacy sender/amount/account/OTP rules reject
-                // messages ahead of the common durable admission boundary.
-                // Terminal conservative exclusions await the retention contract.
                 val unsyncedMessages = mutableListOf<SmsReader.SmsMessage>()
                 for (message in rawMessages) {
                     ensureRunCanContinue(runId)
@@ -706,8 +776,26 @@ class HomeSyncManager @Inject constructor(
                         unsyncedMessages += message
                     }
                 }
+                val manualQueued = smsIngestionRepository?.pendingManualCandidates().orEmpty()
+                val manualQueueItems = manualQueued.map { candidate ->
+                    SyncSmsItem(
+                        id = candidate.candidateKey,
+                        sender = candidate.sender,
+                        body = candidate.rawMessage,
+                        date = candidate.date,
+                        messageType = candidate.messageType,
+                        sourceTimestamp = candidate.sourceTimestamp,
+                        sourceIdentity = candidate.sourceIdentity,
+                        status = "pending",
+                        sourceChannel = candidate.sourceChannel,
+                        sourceAppPackage = candidate.sourceAppPackage,
+                        sourceAppDisplayName = candidate.sourceAppDisplayName,
+                        sourceTitle = candidate.sourceTitle,
+                        queuedCandidateKey = candidate.candidateKey
+                    )
+                }
                 ensureRunCanContinue(runId)
-                if (!smsRepository.hasPermissions()) {
+                if (smsEnabled && !smsRepository.hasPermissions()) {
                     publishRecentPermissionNeeded()
                     return@withLock
                 }
@@ -729,14 +817,20 @@ class HomeSyncManager @Inject constructor(
                         ) {
                             current
                         } else {
+                            val existingActive = current.queue.filter {
+                                it.status == "pending" ||
+                                    it.status == "syncing"
+                            }.toMutableList()
+                            for (notifItem in manualQueueItems) {
+                                if (existingActive.none { it.queuedCandidateKey == notifItem.queuedCandidateKey || it.id == notifItem.id }) {
+                                    existingActive += notifItem
+                                }
+                            }
                             // Build from the queue owned by this exact CAS
                             // retry. Incoming candidates may be appended while
                             // repository identity checks are in flight.
                             val merged = mergeRecentScanQueueWithCoverage(
-                                currentQueue = current.queue.filter {
-                                    it.status == "pending" ||
-                                        it.status == "syncing"
-                                },
+                                currentQueue = existingActive,
                                 providerMessages = unsyncedMessages
                             )
                             scannedCandidateKeys = merged.scannedCandidateKeys
@@ -1038,7 +1132,7 @@ class HomeSyncManager @Inject constructor(
                     ensureRunCanContinue(runId)
                     continue
                 }
-                if (!smsRepository.hasPermissions()) {
+                if (alertSourcePreferences?.bankSmsEnabled?.value != false && !smsRepository.hasPermissions()) {
                     publishRecentPermissionNeeded()
                     throw CancellationException(
                         "SMS permission was revoked during manual processing"
@@ -1099,7 +1193,14 @@ class HomeSyncManager @Inject constructor(
                             sms = item.toSourceMessage(),
                             lease = batchLease,
                             observer = processingObserver,
-                            trigger = "manual"
+                            trigger = "manual",
+                            sourceMetadata = PipelineService.AlertSourceMetadata(
+                                sourceChannel = item.sourceChannel,
+                                sourceAppPackage = item.sourceAppPackage,
+                                sourceAppDisplayName = item.sourceAppDisplayName,
+                                sourceTitle = item.sourceTitle,
+                                overrideIdentity = item.queuedCandidateKey?.let { item.sourceIdentity }
+                            )
                         )
                     } finally {
                         processingObserver.close()
@@ -1112,13 +1213,20 @@ class HomeSyncManager @Inject constructor(
                     ensureRunCanContinue(runId)
 
                     when (result) {
-                        is PipelineService.ProcessingResult.Saved ->
+                        is PipelineService.ProcessingResult.Saved -> {
+                            item.queuedCandidateKey?.let { key ->
+                                smsIngestionRepository?.discardTerminal(key)
+                            }
                             updateItemStatus(
                                 index,
                                 if (result.alreadyCommitted) "already_saved" else "synced",
                                 runId
                             )
-                        is PipelineService.ProcessingResult.Skipped ->
+                        }
+                        is PipelineService.ProcessingResult.Skipped -> {
+                            item.queuedCandidateKey?.let { key ->
+                                smsIngestionRepository?.discardTerminal(key)
+                            }
                             updateItemStatus(
                                 index,
                                 if (
@@ -1127,6 +1235,7 @@ class HomeSyncManager @Inject constructor(
                                 ) "retained_review" else "filtered_out",
                                 runId
                             )
+                        }
                         PipelineService.ProcessingResult.AwaitingConfiguration -> {
                             recordManualOperationError(
                                 code = "PRIMARY_CURRENCY_REQUIRED",

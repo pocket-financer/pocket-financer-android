@@ -65,7 +65,8 @@ class SmsNotificationHelperTest {
         assertEquals(
             listOf(
                 SmsNotificationHelper.CHANNEL_ID,
-                SmsNotificationHelper.DAILY_PROMPT_CHANNEL_ID
+                SmsNotificationHelper.DAILY_PROMPT_CHANNEL_ID,
+                SmsNotificationHelper.MODEL_DOWNLOAD_CHANNEL_ID
             ),
             ids
         )

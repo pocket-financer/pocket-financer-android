@@ -193,7 +193,7 @@ class TransactionsViewModelTest {
         val viewModel = buildViewModel(emptyList())
         val pending = SyncSmsItem("c1", "AX-BANK", "Your OTP is 123456", 1L, status = "pending")
         val filterLogs = viewModel.getFilterLogs(pending)
-        assertTrue(filterLogs.any { it.contains("sms-prefilter/1") })
+        assertTrue(filterLogs.any { it.contains("alert-prefilter/2") })
         assertTrue(filterLogs.any { it.contains("exclude") })
         assertTrue(viewModel.getKvCacheLogs(pending).any { it.contains("KV cache") })
         assertTrue(viewModel.getSlmPrompt(pending).contains("Decision Trace"))

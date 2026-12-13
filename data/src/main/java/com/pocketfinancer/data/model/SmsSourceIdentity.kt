@@ -54,9 +54,68 @@ data class SmsSourceIdentity(
 
     companion object {
         const val ANDROID_SMS_CONNECTOR = "android_sms"
+        const val ANDROID_NOTIFICATION_CONNECTOR = "android_notification"
+        const val EMAIL_NOTIFICATION_CONNECTOR = "email_notification"
+        const val MANUAL_CONNECTOR = "manual"
         private const val PROVIDER_PREFIX = "provider:"
         private const val FALLBACK_PREFIX = "fallback:"
         private const val LEGACY_DUPLICATE_PREFIX = "legacy_duplicate:"
+
+        fun androidNotification(
+            packageName: String,
+            notificationKey: String?,
+            canonicalBody: String,
+            sourceTimestamp: Long,
+            channel: String = "app_notification"
+        ): SmsSourceIdentity {
+            val connector = if (channel == "email_notification") {
+                EMAIL_NOTIFICATION_CONNECTOR
+            } else {
+                ANDROID_NOTIFICATION_CONNECTOR
+            }
+            val normalizedPkg = packageName.trim().lowercase(Locale.ROOT)
+            val normalizedKey = notificationKey?.trim()?.takeIf(String::isNotEmpty)
+            val fingerprint = sha256(
+                lengthDelimited(
+                    connector,
+                    normalizedPkg,
+                    canonicalBody,
+                    sourceTimestamp.toString()
+                )
+            )
+            val messageId = if (normalizedKey != null) {
+                "$PROVIDER_PREFIX$normalizedPkg:$normalizedKey:${fingerprint.take(16)}"
+            } else {
+                "$FALLBACK_PREFIX$fingerprint"
+            }
+            return SmsSourceIdentity(
+                connector = connector,
+                messageId = messageId,
+                fallbackFingerprint = fingerprint,
+                providerMessageId = normalizedKey?.let { "$normalizedPkg:$it:${fingerprint.take(16)}" },
+                alternateFingerprint = null
+            )
+        }
+
+        fun manualEntry(
+            entryId: String,
+            sourceTimestamp: Long
+        ): SmsSourceIdentity {
+            val fingerprint = sha256(
+                lengthDelimited(
+                    MANUAL_CONNECTOR,
+                    entryId,
+                    sourceTimestamp.toString()
+                )
+            )
+            return SmsSourceIdentity(
+                connector = MANUAL_CONNECTOR,
+                messageId = "$PROVIDER_PREFIX$entryId",
+                fallbackFingerprint = fingerprint,
+                providerMessageId = entryId,
+                alternateFingerprint = null
+            )
+        }
 
         fun androidSms(
             providerMessageId: String?,

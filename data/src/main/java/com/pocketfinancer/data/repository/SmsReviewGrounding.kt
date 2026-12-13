@@ -18,11 +18,11 @@ data class SmsReviewProposal(
     val amountMinorUnits: Long,
     val currency: String,
     val direction: String,
-    val accountReference: String,
+    val accountReference: String?,
     val counterparty: String?,
     val amountSpan: SmsReviewSourceSpan,
     val directionSpan: SmsReviewSourceSpan,
-    val accountSpan: SmsReviewSourceSpan,
+    val accountSpan: SmsReviewSourceSpan?,
     val counterpartySpan: SmsReviewSourceSpan?,
     val receiptTimestampEpochMs: Long,
     val receiptProvenance: String,
@@ -74,8 +74,8 @@ object SmsReviewGrounding {
         val releaseId = configuration.getJSONObject("contract_release").getString("release_id")
         val contract = configuration.getString("contract")
         check(
-            releaseId == "pocketfinancer.sms-pipeline/1" &&
-                contract == "pocketfinancer.sms-pipeline/1"
+            releaseId in SmsProcessingStore.SUPPORTED_RELEASE_IDS &&
+                contract == releaseId
         )
         check(configuration.getJSONObject("persistence_policy").getString("rollout_mode") == "automatic")
         val receipt = configuration.getJSONObject("received_timestamp")
@@ -153,7 +153,7 @@ object SmsReviewGrounding {
         val amountMinorUnits = money.get("minor_units").exactLong()
         val currency = money.getString("currency").uppercase(Locale.ROOT)
         val direction = semantic.getString("direction")
-        val accountReference = semantic.getString("account_reference")
+        val accountReference = semantic.optNullableString("account_reference")
         val receiptTimestampEpochMs = receipt.get("epoch_ms").exactLong()
         val receiptProvenance = receipt.getString("provenance")
         check(
@@ -161,7 +161,7 @@ object SmsReviewGrounding {
                 setOf("platform_received", "acquisition_supplied_message_time")
         )
         val accountStatus = account.getString("status")
-        check(accountStatus in setOf("unresolved", "ambiguous", "uniquely_resolved"))
+        check(accountStatus in setOf("unresolved", "ambiguous", "uniquely_resolved", "missing"))
         val accountMatchCount = account.get("match_count").exactLong()
         check(accountMatchCount in 0..Int.MAX_VALUE)
         check(
@@ -171,16 +171,24 @@ object SmsReviewGrounding {
         val resolvedAccountId = account.optNullableString("account_id")
         val normalizedReference = account.optNullableString("normalized_reference")
         val matchedAliasHash = account.optNullableString("matched_alias_hash")
-        check(account.getString("provenance") == "pocketfinancer.account-resolution-profile/1")
-        val normalizedSemanticAccount = normalizeAccount(accountReference)
-        val semanticAliasKey = if ('@' in normalizedSemanticAccount) {
-            "vpa:$normalizedSemanticAccount"
-        } else {
-            "suffix:$normalizedSemanticAccount"
+        check(
+            account.getString("provenance") in setOf(
+                "pocketfinancer.account-resolution-profile/1",
+                "pocketfinancer.account-resolution-profile/2"
+            )
+        )
+        if (accountReference != null) {
+            val normalizedSemanticAccount = normalizeAccount(accountReference)
+            val semanticAliasKey = when {
+                normalizedSemanticAccount.startsWith("app:") -> normalizedSemanticAccount
+                '@' in normalizedSemanticAccount -> "vpa:$normalizedSemanticAccount"
+                normalizedSemanticAccount.isNotEmpty() -> "suffix:$normalizedSemanticAccount"
+                else -> ""
+            }
+            check(normalizedSemanticAccount.isNotBlank() && normalizedReference == semanticAliasKey)
         }
-        check(normalizedSemanticAccount.isNotBlank() && normalizedReference == semanticAliasKey)
         when (accountStatus) {
-            "unresolved" -> check(
+            "unresolved", "missing" -> check(
                 accountMatchCount == 0L && resolvedAccountId == null && matchedAliasHash == null
             )
             "ambiguous" -> check(
@@ -216,7 +224,7 @@ object SmsReviewGrounding {
             counterparty = semantic.optNullableString("counterparty"),
             amountSpan = evidence.getJSONObject("amount").span(source),
             directionSpan = evidence.getJSONObject("direction").span(source),
-            accountSpan = evidence.getJSONObject("account").span(source),
+            accountSpan = evidence.optJSONObject("account")?.span(source),
             counterpartySpan = evidence.optJSONObject("counterparty")?.span(source),
             receiptTimestampEpochMs = receiptTimestampEpochMs,
             receiptProvenance = receiptProvenance,
@@ -446,12 +454,62 @@ object SmsReviewGrounding {
 
     fun minorUnits(text: String, currency: String): Long {
         val scale = CurrencyScaleRegistry.scale(currency) ?: error("Unsupported currency")
-        val values = Regex("(?<![\\w,])(?:[0-9]{1,3}(?:,[0-9]{2})+,[0-9]{3}|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?(?![\\w,])")
-            .findAll(Normalizer.normalize(text, Normalizer.Form.NFKC)).map { it.value }.toList()
+        val normalizedInput = Normalizer.normalize(text, Normalizer.Form.NFKC)
+        val values = Regex(
+            "(?<![\\w,])(?:[0-9]{1,3}(?:,[0-9]{2})+,[0-9]{3}|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:\\.[0-9]{3})+|[0-9]{1,3}(?: [0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?(?![\\w,])"
+        )
+            .findAll(normalizedInput).map { it.value }.toList()
         require(values.size == 1)
-        val decimal = BigDecimal(values.single().replace(",", ""))
+        val rawNum = values.single().replace(" ", "")
+        val normalizedDecimal = normalizeMoneyNumberString(rawNum)
+        val decimal = BigDecimal(normalizedDecimal)
         require(decimal.signum() > 0 && decimal.scale().coerceAtLeast(0) <= scale)
         return decimal.setScale(scale, RoundingMode.UNNECESSARY).movePointRight(scale).longValueExact()
+    }
+
+    internal fun normalizeMoneyNumberString(raw: String): String {
+        val trimmed = raw.trim()
+        val hasComma = ',' in trimmed
+        val hasDot = '.' in trimmed
+        return when {
+            hasComma && hasDot -> {
+                val lastComma = trimmed.lastIndexOf(',')
+                val lastDot = trimmed.lastIndexOf('.')
+                if (lastComma > lastDot) {
+                    // European: 1.250,50
+                    trimmed.replace(".", "").replace(',', '.')
+                } else {
+                    // US/India: 1,250.50
+                    trimmed.replace(",", "")
+                }
+            }
+            hasComma -> {
+                val parts = trimmed.split(',')
+                val last = parts.last()
+                if (parts.size == 2 && last.length in 1..2) {
+                    // European decimal: 12,50
+                    trimmed.replace(',', '.')
+                } else if (parts.size >= 2 && parts.drop(1).all { it.length == 3 } && parts.first().length in 1..3) {
+                    // Thousands separator: 1,250 or 1,000,000
+                    trimmed.replace(",", "")
+                } else if (parts.size >= 2 && last.length == 3 && parts.drop(1).dropLast(1).all { it.length == 2 }) {
+                    // Indian grouping: 1,25,000
+                    trimmed.replace(",", "")
+                } else {
+                    trimmed.replace(',', '.')
+                }
+            }
+            hasDot -> {
+                val parts = trimmed.split('.')
+                if (parts.size > 2 && parts.drop(1).all { it.length == 3 }) {
+                    // European thousands with dots: 1.250.000
+                    trimmed.replace(".", "")
+                } else {
+                    trimmed
+                }
+            }
+            else -> trimmed
+        }
     }
 
     private fun JSONObject.span(source: String): SmsReviewSourceSpan {
@@ -490,12 +548,17 @@ object SmsReviewGrounding {
         require(value.amountMinorUnits > 0)
         require(CurrencyScaleRegistry.scale(value.currency) != null)
         require(value.direction in setOf("debit", "credit"))
-        require(value.accountReference.isNotBlank())
         require(value.receiptTimestampEpochMs >= 0)
         require((value.counterparty == null) == (value.counterpartySpan == null))
         require(minorUnits(value.amountSpan.text, value.currency) == value.amountMinorUnits)
         require(directionGrounded(value.direction, value.directionSpan.text))
-        require(normalizeAccount(value.accountSpan.text) == normalizeAccount(value.accountReference))
+        if (value.accountReference != null && value.accountSpan != null) {
+            val normRef = normalizeAccount(value.accountReference)
+            val normSpan = normalizeAccount(value.accountSpan.text)
+            if (normRef.isNotEmpty() && normSpan.isNotEmpty()) {
+                require(normSpan == normRef)
+            }
+        }
         if (value.counterparty != null) {
             require(normalizeText(requireNotNull(value.counterpartySpan).text) == normalizeText(value.counterparty))
         }

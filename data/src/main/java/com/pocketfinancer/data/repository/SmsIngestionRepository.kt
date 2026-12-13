@@ -47,7 +47,11 @@ class SmsIngestionRepository @Inject constructor(
         val date: Long,
         val sourceTimestamp: Long = date,
         val messageType: Int,
-        val origin: SmsCandidateOrigin
+        val origin: SmsCandidateOrigin,
+        val sourceChannel: String = "sms",
+        val sourceAppPackage: String? = null,
+        val sourceAppDisplayName: String? = null,
+        val sourceTitle: String? = null
     )
 
     suspend fun admit(candidate: NewCandidate): AdmissionResult =
@@ -82,6 +86,20 @@ class SmsIngestionRepository @Inject constructor(
                 return@withTransaction AdmissionResult.AlreadySaved(
                     transactionId = existingTransaction.id,
                     candidateKey = source.opaqueCandidateKey
+                )
+            }
+
+            val linkedMatch = appDatabase.transactionLinkedSourceDao().findBySourceIdentity(
+                connector = source.connector,
+                messageId = source.messageId,
+                providerMessageId = source.providerMessageId,
+                fingerprint = source.fallbackFingerprint,
+                alternateFingerprint = source.alternateFingerprint
+            )
+            if (linkedMatch != null) {
+                return@withTransaction AdmissionResult.AlreadySaved(
+                    transactionId = linkedMatch.transactionId,
+                    candidateKey = linkedMatch.sourceId
                 )
             }
 
@@ -148,7 +166,11 @@ class SmsIngestionRepository @Inject constructor(
                 messageType = candidate.messageType,
                 origin = candidate.origin.persistedValue,
                 createdAt = now,
-                updatedAt = now
+                updatedAt = now,
+                sourceChannel = candidate.sourceChannel,
+                sourceAppPackage = candidate.sourceAppPackage,
+                sourceAppDisplayName = candidate.sourceAppDisplayName,
+                sourceTitle = candidate.sourceTitle
             )
             val rowId = candidateDao.insertIgnore(entity)
             if (rowId != -1L) {
@@ -169,7 +191,11 @@ class SmsIngestionRepository @Inject constructor(
                             source.opaqueCandidateKey.toByteArray(Charsets.UTF_8)
                         ).toString(),
                         admittedAt = now,
-                        retentionState = "admitted"
+                        retentionState = "admitted",
+                        sourceChannel = candidate.sourceChannel,
+                        sourceAppPackage = candidate.sourceAppPackage,
+                        sourceAppDisplayName = candidate.sourceAppDisplayName,
+                        sourceTitle = candidate.sourceTitle
                     )
                 )
                 return@withTransaction AdmissionResult.Admitted(
@@ -296,6 +322,9 @@ class SmsIngestionRepository @Inject constructor(
     suspend fun pendingAutomaticCandidates(): List<QueuedSmsCandidate> =
         candidateDao.getPendingAutomaticCandidates().map { it.toDomain() }
 
+    suspend fun pendingManualCandidates(): List<QueuedSmsCandidate> =
+        candidateDao.getPendingManualCandidates().map { it.toDomain() }
+
     suspend fun pendingCount(): Int = candidateDao.count()
 
     fun observePendingCandidateCount(): Flow<Int> = candidateDao.observeCount()
@@ -317,7 +346,11 @@ class SmsIngestionRepository @Inject constructor(
             messageType = messageType,
             origin = SmsCandidateOrigin.fromPersisted(origin),
             claimToken = claimToken,
-            attemptCount = attemptCount
+            attemptCount = attemptCount,
+            sourceChannel = sourceChannel,
+            sourceAppPackage = sourceAppPackage,
+            sourceAppDisplayName = sourceAppDisplayName,
+            sourceTitle = sourceTitle
         )
 
     companion object {

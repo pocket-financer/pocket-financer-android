@@ -7,6 +7,7 @@ import com.pocketfinancer.data.db.dao.SmsProcessingDao
 import com.pocketfinancer.data.db.dao.TransactionDao
 import com.pocketfinancer.data.db.dao.TransactionRevisionDao
 import com.pocketfinancer.data.db.entity.TransactionEntity
+import com.pocketfinancer.data.db.entity.TransactionLinkedSourceEntity
 import com.pocketfinancer.data.db.entity.TransactionRevisionEntity
 import com.pocketfinancer.data.db.entity.SmsUserFeedbackEventEntity
 import com.pocketfinancer.data.db.entity.AccountEntity
@@ -189,19 +190,43 @@ class SmsReviewRepository @Inject constructor(
                     ?.optString("primary_currency")
                     ?.takeIf(String::isNotBlank)
             }.getOrNull()
-        val duplicateMatches = proposal?.resolvedAccountId?.let { accountId ->
-            matchingDuplicatesInWindow(
-                accountId = accountId,
+        val isDelayedDup = review.reasonCodesJson.contains("possible_delayed_duplicate")
+        val duplicateMatches = if (proposal != null && isDelayedDup) {
+            transactionDao.findCrossSourceCandidates(
                 direction = proposal.direction,
                 minorUnits = proposal.amountMinorUnits,
-                currency = proposal.currency,
+                currency = proposal.currency.uppercase(Locale.ROOT),
                 occurredAtEpochMs = proposal.receiptTimestampEpochMs,
-                excludeSourceId = source.id,
-                excludeOperationId = operation.id,
-                accountsById = accounts.associateBy { it.id },
-                primaryCurrency = primaryCurrency
-            )
-        }.orEmpty()
+                windowMs = CrossSourceMerger.CROSS_SOURCE_AMBIGUOUS_WINDOW_MS,
+                excludeSourceId = source.id
+            ).map { tx ->
+                DuplicateWindowTransactionSummary(
+                    transactionId = tx.id,
+                    merchant = tx.merchant,
+                    direction = tx.type,
+                    amountMinorUnits = tx.exactMinorUnits,
+                    currencyCode = tx.currencyCode,
+                    accountId = tx.accountId,
+                    accountLabel = accounts.firstOrNull { it.id == tx.accountId }?.name,
+                    occurredAtEpochMs = tx.date,
+                    legacyAmount = tx.amount
+                )
+            }
+        } else {
+            proposal?.resolvedAccountId?.let { accountId ->
+                matchingDuplicatesInWindow(
+                    accountId = accountId,
+                    direction = proposal.direction,
+                    minorUnits = proposal.amountMinorUnits,
+                    currency = proposal.currency,
+                    occurredAtEpochMs = proposal.receiptTimestampEpochMs,
+                    excludeSourceId = source.id,
+                    excludeOperationId = operation.id,
+                    accountsById = accounts.associateBy { it.id },
+                    primaryCurrency = primaryCurrency
+                )
+            }.orEmpty()
+        }
         val accountRef = proposal?.accountReference
             ?: retained?.slmFields?.get("account")?.sourceSpan?.text
             ?: retained?.analyzerSuggestions?.firstOrNull { it.kind == "account" }?.sourceSpan?.text
@@ -489,12 +514,11 @@ class SmsReviewRepository @Inject constructor(
     private fun JSONObject.optNullableString(key: String): String? =
         if (!has(key) || isNull(key)) null else optString(key).takeIf(String::isNotBlank)
 
-    private fun aliasKeyFor(normalizedAccountReference: String): String =
-        if ('@' in normalizedAccountReference) {
-            "vpa:$normalizedAccountReference"
-        } else {
-            "suffix:$normalizedAccountReference"
-        }
+    private fun aliasKeyFor(normalizedAccountReference: String): String = when {
+        normalizedAccountReference.startsWith("app:") -> normalizedAccountReference
+        '@' in normalizedAccountReference -> "vpa:$normalizedAccountReference"
+        else -> "suffix:$normalizedAccountReference"
+    }
 
     private suspend fun projectReview(
         operationId: String,
@@ -519,9 +543,9 @@ class SmsReviewRepository @Inject constructor(
         val releaseId = configuration.getJSONObject("contract_release").optString("release_id")
         val contract = configuration.optString("contract")
         check(
-            operation.contractReleaseId == "pocketfinancer.sms-pipeline/1" &&
-                releaseId == "pocketfinancer.sms-pipeline/1" &&
-                contract == "pocketfinancer.sms-pipeline/1"
+            operation.contractReleaseId in SmsProcessingStore.SUPPORTED_RELEASE_IDS &&
+                releaseId == operation.contractReleaseId &&
+                contract == operation.contractReleaseId
         )
         check(configuration.getJSONObject("persistence_policy").optString("rollout_mode") == "automatic")
         check(configuration.optString("source_ref_hash") == SmsProcessingStore.sha256(source.id)) {
@@ -575,20 +599,52 @@ class SmsReviewRepository @Inject constructor(
             require(SmsReviewGrounding.directionGrounded(direction, directionSpan.text))
         }
 
-        val accountCorrection = requireNotNull(corrections["account"]) {
-            "An account reference selected from the SMS is required"
+        val accountCorrection = corrections["account"]
+        val selectedAccountCorrection = corrections["account_id"]
+        val account = if (accountCorrection != null) {
+            val accountSpan = requireReviewSpan(accountCorrection, source.rawMessage)
+            val accountReference = JSONObject(accountCorrection.newValueJson).getString("reference")
+            val normalizedAccountReference = SmsReviewGrounding.normalizeAccount(accountSpan.text)
+                .ifBlank {
+                    accountReference.trim().takeIf {
+                        source.sourceChannel != "sms" &&
+                            !source.sourceAppDisplayName.isNullOrBlank() &&
+                            accountSpan.text.trim().removePrefix("[").removeSuffix("]").trim()
+                                .equals(source.sourceAppDisplayName.trim(), ignoreCase = true)
+                    } ?: ""
+                }
+            require(normalizedAccountReference.isNotBlank())
+            resolveOrCreateAccount(
+                selectedAccountCorrection = selectedAccountCorrection,
+                accountReference = normalizedAccountReference,
+                source = source,
+                now = now
+            )
+        } else {
+            val explicitId = selectedAccountCorrection?.let { corr ->
+                require(corr.evidenceJson == null)
+                require(
+                    corr.classification ==
+                        SmsFieldGroundingClassification.SUPPLIED_MANUAL_UNGROUNDED_VALUE
+                )
+                if (corr.newValueJson == "null") null else decodeScalar(corr.newValueJson) as? String
+            }
+            if (explicitId != null) {
+                accountDao.getById(explicitId)
+                    ?: throw IllegalArgumentException("Selected account does not exist")
+            } else if (source.sourceChannel != "sms" && !source.sourceAppDisplayName.isNullOrBlank()) {
+                val appKey = (source.sourceAppPackage?.takeIf { it.isNotBlank() }
+                    ?: source.sourceAppDisplayName!!).lowercase(Locale.ROOT)
+                resolveOrCreateAccount(
+                    selectedAccountCorrection = null,
+                    accountReference = "app:$appKey",
+                    source = source,
+                    now = now
+                )
+            } else {
+                throw IllegalArgumentException("An account reference selected from the alert is required")
+            }
         }
-        val accountSpan = requireReviewSpan(accountCorrection, source.rawMessage)
-        val accountReference = JSONObject(accountCorrection.newValueJson).getString("reference")
-        val normalizedAccountReference = SmsReviewGrounding.normalizeAccount(accountSpan.text)
-        require(normalizedAccountReference.isNotBlank())
-        require(normalizedAccountReference == SmsReviewGrounding.normalizeAccount(accountReference))
-        val account = resolveOrCreateAccount(
-            selectedAccountCorrection = corrections["account_id"],
-            accountReference = normalizedAccountReference,
-            source = source,
-            now = now
-        )
 
         val counterparty = corrections["counterparty"]?.let { correction ->
             if (correction.newValueJson == "null") {
@@ -671,7 +727,205 @@ class SmsReviewRepository @Inject constructor(
                 createdAt = now
             )
         )
+        database.transactionLinkedSourceDao().insertIgnore(
+            TransactionLinkedSourceEntity(
+                id = UUID.randomUUID().toString(),
+                transactionId = transactionId,
+                sourceId = source.id,
+                operationId = operation.id,
+                stableEventId = operation.stableEventId,
+                sourceChannel = source.sourceChannel,
+                sourceConnector = source.sourceConnector,
+                sourceMessageId = source.sourceMessageId,
+                sourceProviderMessageId = source.sourceProviderMessageId,
+                sourceFingerprint = source.sourceFingerprint,
+                sourceAlternateFingerprint = source.sourceAlternateFingerprint,
+                sourceAppPackage = source.sourceAppPackage,
+                sourceAppDisplayName = source.sourceAppDisplayName,
+                sourceTitle = source.sourceTitle,
+                sender = source.sender,
+                rawMessage = source.rawMessage,
+                occurredAt = occurredAt,
+                linkedAt = now,
+                linkReason = "primary"
+            )
+        )
         return revisionId
+    }
+
+    /**
+     * 1-tap Signal 4b resolution (`Same Transaction (Merge)`): attaches this
+     * review case's source evidence to [targetTransactionId] without creating a
+     * duplicate ledger row, upgrading a generic `payment_app` account if the
+     * review case carries a higher-precedence bank/card account and the target
+     * transaction has not been manually edited.
+     */
+    suspend fun mergeReviewCaseIntoTransaction(
+        reviewCaseId: String,
+        targetTransactionId: String,
+        actionId: String = UUID.randomUUID().toString(),
+        now: Long = System.currentTimeMillis()
+    ): SmsReviewReceipt = database.withTransaction {
+        require(UUID.fromString(actionId).toString() == actionId.lowercase())
+        dao.getFeedbackByAction(actionId)?.let { event ->
+            check(event.reviewCaseId == reviewCaseId) {
+                "Feedback action belongs to another review"
+            }
+            return@withTransaction SmsReviewReceipt(
+                event.actionId,
+                requireNotNull(event.reviewCaseId),
+                event.resultingReviewRevision,
+                replayed = true
+            )
+        }
+        val review = dao.getReviewCase(reviewCaseId)
+            ?: throw SmsProcessingStoreException("Review case not found")
+        val source = dao.getSource(review.sourceId)
+            ?: throw SmsProcessingStoreException("Admitted SMS source not found")
+        val operation = dao.getOperation(review.currentOperationId)
+            ?: throw SmsProcessingStoreException("Processing operation not found")
+        val targetTx = transactionDao.getById(targetTransactionId)
+            ?: throw SmsProcessingStoreException("Target transaction not found")
+
+        val linkedDao = database.transactionLinkedSourceDao()
+        if (linkedDao.getForTransaction(targetTx.id).isEmpty()) {
+            val primarySourceId = targetTx.sourceId ?: "primary_${targetTx.id}"
+            val primaryAdmitted = targetTx.sourceId?.let { dao.getSource(it) }
+            val primaryOpId = revisionDao.getCurrent(targetTx.id)?.operationId
+            linkedDao.insertIgnore(
+                TransactionLinkedSourceEntity(
+                    id = UUID.randomUUID().toString(),
+                    transactionId = targetTx.id,
+                    sourceId = primarySourceId,
+                    operationId = primaryOpId,
+                    stableEventId = targetTx.sourceEventId ?: targetTx.id,
+                    sourceChannel = primaryAdmitted?.sourceChannel ?: "sms",
+                    sourceConnector = targetTx.sourceConnector,
+                    sourceMessageId = targetTx.sourceMessageId,
+                    sourceProviderMessageId = targetTx.sourceProviderMessageId,
+                    sourceFingerprint = targetTx.sourceFingerprint,
+                    sourceAlternateFingerprint = targetTx.sourceAlternateFingerprint,
+                    sourceAppPackage = primaryAdmitted?.sourceAppPackage,
+                    sourceAppDisplayName = primaryAdmitted?.sourceAppDisplayName,
+                    sourceTitle = primaryAdmitted?.sourceTitle,
+                    sender = targetTx.sender,
+                    rawMessage = targetTx.rawMessage,
+                    occurredAt = targetTx.date,
+                    linkedAt = targetTx.createdAt,
+                    linkReason = "primary"
+                )
+            )
+        }
+
+        val config = runCatching { JSONObject(operation.configurationJson) }.getOrNull()
+        val occurredAt = config?.optJSONObject("received_timestamp")?.opt("epoch_ms")?.exactLongOrNull()
+            ?: source.sourceTimestamp ?: source.admittedAt
+
+        linkedDao.insertIgnore(
+            TransactionLinkedSourceEntity(
+                id = UUID.randomUUID().toString(),
+                transactionId = targetTx.id,
+                sourceId = source.id,
+                operationId = operation.id,
+                stableEventId = operation.stableEventId,
+                sourceChannel = source.sourceChannel,
+                sourceConnector = source.sourceConnector,
+                sourceMessageId = source.sourceMessageId,
+                sourceProviderMessageId = source.sourceProviderMessageId,
+                sourceFingerprint = source.sourceFingerprint,
+                sourceAlternateFingerprint = source.sourceAlternateFingerprint,
+                sourceAppPackage = source.sourceAppPackage,
+                sourceAppDisplayName = source.sourceAppDisplayName,
+                sourceTitle = source.sourceTitle,
+                sender = source.sender,
+                rawMessage = source.rawMessage,
+                occurredAt = occurredAt,
+                linkedAt = now,
+                linkReason = "user_merged"
+            )
+        )
+
+        // Upgrade generic payment_app account if target is unedited and proposal has a specific account
+        val proposal = SmsReviewGrounding.proposal(
+            dao.getReconstructedResult(operation.id)?.semanticResultJson,
+            source.rawMessage
+        )
+        if (!targetTx.isEdited && proposal?.resolvedAccountId != null) {
+            val targetAcc = accountDao.getById(targetTx.accountId)
+            val incomingAcc = accountDao.getById(proposal.resolvedAccountId)
+            if (targetAcc != null && incomingAcc != null &&
+                GroundedAccountResolver.accountKindRank(incomingAcc.accountKind) >
+                GroundedAccountResolver.accountKindRank(targetAcc.accountKind)
+            ) {
+                val history = revisionDao.getHistory(targetTx.id)
+                val currentRev = history.singleOrNull { it.isCurrentProjection }
+                val nextRevNum = (history.maxOfOrNull { it.revision } ?: -1) + 1
+                val newRevId = UUID.randomUUID().toString()
+                revisionDao.clearCurrentProjection(targetTx.id)
+                revisionDao.insertRevision(
+                    TransactionRevisionEntity(
+                        id = newRevId,
+                        transactionId = targetTx.id,
+                        sourceId = source.id,
+                        stableEventId = operation.stableEventId,
+                        revision = nextRevNum,
+                        previousRevisionId = currentRev?.id ?: targetTx.currentRevisionId,
+                        operationId = operation.id,
+                        feedbackActionId = actionId,
+                        exactMinorUnits = targetTx.exactMinorUnits,
+                        currencyCode = targetTx.currencyCode,
+                        currencyScale = targetTx.currencyScale,
+                        direction = targetTx.type,
+                        merchant = targetTx.merchant,
+                        accountId = incomingAcc.id,
+                        occurredAt = targetTx.date,
+                        provenance = "user_merged_account_upgrade",
+                        isCurrentProjection = true,
+                        createdAt = now
+                    )
+                )
+                transactionDao.update(
+                    targetTx.copy(
+                        accountId = incomingAcc.id,
+                        currentRevisionId = newRevId,
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+
+        val resultingRevision = review.revision + 1
+        val previousHash = dao.getLatestFeedback(reviewCaseId)?.eventHash
+        val correctionsJson = "[{\"field\":\"merged_into_transaction_id\",\"new_value\":${JSONObject.quote(targetTx.id)}}]"
+        val eventHash = SmsProcessingStore.sha256(
+            "{\"action\":\"confirm\",\"action_id\":${JSONObject.quote(actionId)},\"review_case_id\":${JSONObject.quote(reviewCaseId)},\"target_transaction_id\":${JSONObject.quote(targetTx.id)}}"
+        )
+        val event = SmsUserFeedbackEventEntity(
+            actionId = actionId,
+            reviewCaseId = reviewCaseId,
+            operationId = operation.id,
+            transactionId = targetTx.id,
+            transactionRevisionId = targetTx.currentRevisionId,
+            expectedReviewRevision = review.revision,
+            resultingReviewRevision = resultingRevision,
+            action = SmsReviewAction.CONFIRM.wireValue,
+            actorClass = "user",
+            actorIdHash = SmsProcessingStore.sha256("local-owner"),
+            correctionsJson = correctionsJson,
+            retryConfiguration = null,
+            canonicalLabelId = null,
+            canonicalLabelRevision = null,
+            previousEventHash = previousHash,
+            eventHash = eventHash,
+            createdAt = now
+        )
+        check(dao.insertFeedbackAndAdvanceReview(event, "confirmed", null, now))
+        SmsReviewReceipt(
+            actionId = actionId,
+            reviewCaseId = reviewCaseId,
+            resultingRevision = resultingRevision,
+            replayed = false
+        )
     }
 
     /** Resolves the SMS-selected account or creates and confirms one in this transaction. */
@@ -748,18 +1002,26 @@ class SmsReviewRepository @Inject constructor(
             return existing
         }
 
-        val display = if ('@' in accountReference) {
-            "UPI account $accountReference"
-        } else {
-            "Account ••${accountReference.takeLast(4)}"
+        val display = when {
+            accountReference.startsWith("app:") -> source.sourceAppDisplayName?.takeIf { it.isNotBlank() }
+                ?: accountReference.removePrefix("app:")
+            '@' in accountReference -> "UPI · $accountReference"
+            else -> "Account ••${accountReference.takeLast(4)}"
+        }
+        val kind = when {
+            accountReference.startsWith("app:") -> GroundedAccountResolver.ACCOUNT_KIND_PAYMENT_APP
+            '@' in accountReference -> GroundedAccountResolver.ACCOUNT_KIND_VPA
+            else -> GroundedAccountResolver.ACCOUNT_KIND_BANK_ACCOUNT
         }
         val created = AccountEntity(
             id = UUID.randomUUID().toString(),
             name = display,
-            bank = source.sender.ifBlank { "Unknown Account" },
+            bank = source.sourceAppDisplayName?.takeIf { it.isNotBlank() }
+                ?: source.sender.ifBlank { "Unknown Account" },
             type = "sms-review",
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            accountKind = kind
         )
         accountDao.insert(created)
         revisionDao.insertAccountAlias(

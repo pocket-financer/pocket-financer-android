@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -265,6 +266,9 @@ fun HomeScreen(
     val renderedManualSyncState = manualSyncPresentation ?: aggregateManualSyncState
     var showModelDownloadConfirmation by remember { mutableStateOf(false) }
     var showHowThisWorks by remember { mutableStateOf(false) }
+    var showManualEntrySheet by remember { mutableStateOf(false) }
+    var manualEntryBusy by remember { mutableStateOf(false) }
+    var manualEntryError by remember { mutableStateOf<String?>(null) }
     var pendingBackgroundAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var editDraft by remember { mutableStateOf<GroundedEditorDraft?>(null) }
@@ -379,7 +383,11 @@ fun HomeScreen(
                 HomeHeaderBar(
                     primaryCurrency = state.primaryCurrency,
                     isSyncActive = activeLiveSummary != null,
-                    onSyncClick = onSyncClick
+                    onSyncClick = onSyncClick,
+                    onAddClick = {
+                        manualEntryError = null
+                        showManualEntrySheet = true
+                    }
                 )
             }
 
@@ -507,6 +515,8 @@ fun HomeScreen(
         state.monthlyStatement?.let { statement ->
             MonthlyStatementSheet(
                 statement = statement,
+                availableCurrencies = state.heatmapState.availableCurrencies,
+                onSelectCurrency = viewModel::selectCurrency,
                 onDismiss = viewModel::closeMonthStatement
             )
         }
@@ -576,6 +586,41 @@ fun HomeScreen(
                 }
             )
         }
+
+        if (showManualEntrySheet) {
+            com.pocketfinancer.ui.transactions.ManualTransactionSheet(
+                accounts = state.accounts,
+                primaryCurrency = state.primaryCurrency,
+                isBusy = manualEntryBusy,
+                errorMessage = manualEntryError,
+                onSave = { amountMinor, currency, type, counterparty, accId, newAccName, occurredAt, note ->
+                    manualEntryBusy = true
+                    manualEntryError = null
+                    viewModel.saveManualTransaction(
+                        amountMinorUnits = amountMinor,
+                        currencyCode = currency,
+                        type = type,
+                        counterparty = counterparty,
+                        selectedAccountId = accId,
+                        newAccountName = newAccName,
+                        occurredAtEpochMs = occurredAt,
+                        note = note
+                    ) { ok, err ->
+                        manualEntryBusy = false
+                        if (ok) {
+                            showManualEntrySheet = false
+                            manualEntryError = null
+                        } else {
+                            manualEntryError = err
+                        }
+                    }
+                },
+                onDismiss = {
+                    showManualEntrySheet = false
+                    manualEntryError = null
+                }
+            )
+        }
     }
 
     if (showModelDownloadConfirmation) {
@@ -586,9 +631,10 @@ fun HomeScreen(
             textContentColor = colors.inkMuted,
             title = { Text("Prepare the on-device AI model?") },
             text = {
+                val modelSizeMb = viewModel.currentSetupTier().sizeMb
                 Text(
-                    "This explicitly starts an approximately 700 MB download. " +
-                        "The model stays on this device. Historical SMS scanning " +
+                    "This explicitly starts an approximately $modelSizeMb MB download. " +
+                        "The model stays on this device. Alert scanning " +
                         "begins after the model is ready and can resume if interrupted."
                 )
             },
@@ -652,7 +698,8 @@ fun HomeHeaderBar(
     primaryCurrency: String,
     isSyncActive: Boolean,
     onSyncClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onAddClick: (() -> Unit)? = null
 ) {
     val colors = PocketFinancerTheme.colors
     Row(
@@ -690,37 +737,67 @@ fun HomeHeaderBar(
             }
         }
 
-        Surface(
-            modifier = Modifier
-                .clip(RoundedCornerShape(DirectionBRadii.chip))
-                .clickable(role = Role.Button, onClick = onSyncClick)
-                .testTag("home-sync-button"),
-            color = colors.surface,
-            shape = RoundedCornerShape(DirectionBRadii.chip),
-            border = BorderStroke(DirectionBRadii.hairline, colors.rule),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            if (onAddClick != null) {
+                Surface(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(DirectionBRadii.chip))
+                        .clickable(role = Role.Button, onClick = onAddClick)
+                        .semantics { contentDescription = "Add manual transaction" }
+                        .testTag("home-add-manual-button"),
+                    color = colors.surface,
+                    shape = RoundedCornerShape(DirectionBRadii.chip),
+                    border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(DirectionBRadii.chip))
+                    .clickable(role = Role.Button, onClick = onSyncClick)
+                    .testTag("home-sync-button"),
+                color = colors.surface,
+                shape = RoundedCornerShape(DirectionBRadii.chip),
+                border = BorderStroke(DirectionBRadii.hairline, colors.rule),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Sync,
-                    contentDescription = if (isSyncActive) "Inspect live sync" else "Scan recent SMS",
-                    tint = if (isSyncActive) colors.vermilion else colors.inkPrimary,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "Sync",
-                    color = colors.inkPrimary,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = if (isSyncActive) "Inspect live sync" else "Sync recent alerts",
+                        tint = if (isSyncActive) colors.vermilion else colors.inkPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Sync",
+                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = MaterialTheme.typography.bodySmall.fontFamily,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

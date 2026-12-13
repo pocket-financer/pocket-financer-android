@@ -1,5 +1,6 @@
 package com.pocketfinancer.data.db.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -28,7 +29,12 @@ data class AdmittedSmsSourceEntity(
     val admittedAt: Long,
     val retentionState: String,
     val deletionEpoch: Long = 0,
-    val tombstoneMetadataJson: String? = null
+    val tombstoneMetadataJson: String? = null,
+    @ColumnInfo(defaultValue = "'sms'")
+    val sourceChannel: String = "sms",
+    val sourceAppPackage: String? = null,
+    val sourceAppDisplayName: String? = null,
+    val sourceTitle: String? = null
 )
 
 @Entity(
@@ -288,4 +294,49 @@ data class SmsTraceImportReceiptEntity(
     val importedAt: Long,
     val operationCount: Int,
     val provenance: String
+)
+
+@Entity(
+    tableName = "transaction_linked_sources",
+    indices = [
+        Index(value = ["transactionId"]),
+        Index(value = ["sourceId"]),
+        Index(value = ["transactionId", "sourceId"], unique = true),
+        Index(value = ["sourceConnector", "sourceMessageId"])
+    ]
+)
+data class TransactionLinkedSourceEntity(
+    @PrimaryKey val id: String,
+    val transactionId: String,
+    val sourceId: String,
+    val operationId: String? = null,
+    val stableEventId: String,
+    val sourceChannel: String,
+    val sourceConnector: String,
+    val sourceMessageId: String,
+    val sourceProviderMessageId: String? = null,
+    val sourceFingerprint: String,
+    val sourceAlternateFingerprint: String? = null,
+    val sourceAppPackage: String? = null,
+    val sourceAppDisplayName: String? = null,
+    val sourceTitle: String? = null,
+    val sender: String,
+    val rawMessage: String,
+    val occurredAt: Long,
+    val linkedAt: Long,
+    val linkReason: String
+)
+
+@Entity(
+    tableName = "monitored_apps",
+    indices = [Index(value = ["enabled"])]
+)
+data class MonitoredAppEntity(
+    @PrimaryKey val packageName: String,
+    val displayName: String,
+    val category: String,
+    val enabled: Boolean,
+    val autoMatchedFromCatalog: Boolean,
+    val userModified: Boolean,
+    val updatedAt: Long
 )

@@ -242,6 +242,33 @@ class ReviewViewModel private constructor(
         }
     }
 
+    fun mergeDuplicateReviewCase(
+        targetTransactionId: String
+    ) {
+        if (_state.value.loading || _state.value.actionCompleted) return
+        val details = _state.value.details ?: return
+        _state.update { it.copy(loading = true, error = null) }
+        viewModelScope.launch {
+            runCatching {
+                repository.mergeReviewCaseIntoTransaction(
+                    reviewCaseId = details.reviewCase.id,
+                    targetTransactionId = targetTransactionId,
+                    now = System.currentTimeMillis()
+                )
+            }.onSuccess {
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        actionCompleted = true
+                    )
+                }
+                loadInbox()
+            }.onFailure { failure ->
+                _state.update { it.copy(loading = false, error = safeReviewError(failure)) }
+            }
+        }
+    }
+
     private companion object {
         const val SAFE_ERROR = "This review changed or local storage was unavailable. Reload and try again."
 

@@ -1,5 +1,20 @@
 package com.pocketfinancer.data.model
 
+data class TransactionLinkedSource(
+    val id: String,
+    val transactionId: String,
+    val sourceId: String,
+    val sourceChannel: String,
+    val sourceAppPackage: String? = null,
+    val sourceAppDisplayName: String? = null,
+    val sourceTitle: String? = null,
+    val sender: String,
+    val rawMessage: String,
+    val occurredAt: Long,
+    val linkedAt: Long,
+    val linkReason: String
+)
+
 /**
  * Domain model — decoupled from Room entity.
  */
@@ -23,7 +38,9 @@ data class Transaction(
     val currencyCode: String? = null,
     val currencyScale: Int? = null,
     val currentRevisionId: String? = null,
-    val legacyPrecisionStatus: String = "legacy_double_original_precision_unknown"
+    val legacyPrecisionStatus: String = "legacy_double_original_precision_unknown",
+    val sourceChannel: String = "sms",
+    val linkedSources: List<TransactionLinkedSource> = emptyList()
 )
 
 enum class TransactionType {

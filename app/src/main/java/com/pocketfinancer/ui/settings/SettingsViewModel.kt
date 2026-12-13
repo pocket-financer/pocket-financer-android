@@ -5,6 +5,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.core.app.NotificationManagerCompat
+import com.pocketfinancer.data.db.entity.MonitoredAppEntity
+import com.pocketfinancer.data.model.Account
+import com.pocketfinancer.data.repository.AccountRepository
 import com.pocketfinancer.data.repository.TransactionRepository
 import com.pocketfinancer.data.repository.ProcessingConfigurationRepository
 import com.pocketfinancer.di.IoDispatcher
@@ -22,6 +25,9 @@ import com.pocketfinancer.inference.SlmRuntime
 import com.pocketfinancer.inference.SlmRuntimeOwner
 import com.pocketfinancer.inference.SlmRuntimePhase
 import com.pocketfinancer.inference.SlmRuntimeState
+import com.pocketfinancer.notifications.MonitoredAppsRepository
+import com.pocketfinancer.notifications.NotificationListenerHealth
+import com.pocketfinancer.pipeline.AlertSourcePreferences
 import com.pocketfinancer.pipeline.AutomaticProcessingPreferences
 import com.pocketfinancer.pipeline.DailySyncSchedule
 import com.pocketfinancer.pipeline.SlmProcessingPreferences
@@ -33,6 +39,8 @@ import com.pocketfinancer.setup.SetupImportStore
 import com.pocketfinancer.SelectedModelResidency
 import com.pocketfinancer.SelectedModelMutationPause
 import com.pocketfinancer.SlmAppFlowCoordinator
+import com.pocketfinancer.ui.model.ModelDownloadLauncher
+import com.pocketfinancer.ui.model.ModelDownloadPreflight
 import com.pocketfinancer.SlmAppFlowPause
 import com.pocketfinancer.toModelSpec
 import com.pocketfinancer.ui.home.DailySyncPromptScheduler
@@ -121,7 +129,14 @@ data class SettingsUiState(
     val progressNotificationChannelEnabled: Boolean = true,
     val dailyPromptChannelEnabled: Boolean = true,
     val notificationPermissionGranted: Boolean = true,
-    val initialSetupModelPrepared: Boolean = false
+    val initialSetupModelPrepared: Boolean = false,
+    val captureAppNotificationsEnabled: Boolean = true,
+    val bankSmsEnabled: Boolean = true,
+    val notificationAccessGranted: Boolean = false,
+    val notificationListenerConnected: Boolean = false,
+    val sensitiveRedactionCount: Int = 0,
+    val monitoredApps: List<MonitoredAppEntity> = emptyList(),
+    val accounts: List<Account> = emptyList()
 ) {
     val smsPermissionGranted: Boolean
         get() = readSmsPermissionGranted && receiveSmsPermissionGranted
@@ -170,7 +185,7 @@ private data class SettingsFlowSnapshot(
 )
 
 @HiltViewModel
-class SettingsViewModel @Inject constructor(
+class SettingsViewModel private constructor(
     @ApplicationContext private val context: Context,
     private val deviceCapabilities: DeviceCapabilities,
     private val slmRuntime: SlmRuntime,
@@ -191,8 +206,124 @@ class SettingsViewModel @Inject constructor(
     private val smsWorkScheduler: SmsWorkScheduler,
     private val dailySyncPromptScheduler: DailySyncPromptScheduler,
     private val appearancePreferences: AppearancePreferences,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val alertSourcePreferences: AlertSourcePreferences?,
+    private val monitoredAppsRepository: MonitoredAppsRepository?,
+    private val notificationListenerHealth: NotificationListenerHealth?,
+    private val accountRepository: AccountRepository?,
+    private val modelDownloadLauncher: ModelDownloadLauncher?,
+    @Suppress("UNUSED_PARAMETER") unusedMarker: Boolean
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        deviceCapabilities: DeviceCapabilities,
+        slmRuntime: SlmRuntime,
+        modelStorage: SlmModelStorage,
+        modelDownloader: ModelDownloader,
+        transactionRepository: TransactionRepository,
+        automaticProcessingPreferences: AutomaticProcessingPreferences,
+        slmProcessingPreferences: SlmProcessingPreferences,
+        smsWorkController: SmsWorkController,
+        selectedModelResidency: SelectedModelResidency,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        homeSyncManager: HomeSyncManager,
+        onboardingSyncManager: OnboardingSyncManager,
+        onboardingRunGenerationStore: OnboardingRunGenerationStore,
+        setupImportStore: SetupImportStore,
+        permissionHealthReader: SettingsPermissionHealthReader,
+        processingConfigurationRepository: ProcessingConfigurationRepository,
+        smsWorkScheduler: SmsWorkScheduler,
+        dailySyncPromptScheduler: DailySyncPromptScheduler,
+        appearancePreferences: AppearancePreferences,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        alertSourcePreferences: AlertSourcePreferences,
+        monitoredAppsRepository: MonitoredAppsRepository,
+        notificationListenerHealth: NotificationListenerHealth,
+        accountRepository: AccountRepository,
+        modelDownloadLauncher: ModelDownloadLauncher
+    ) : this(
+        context = context,
+        deviceCapabilities = deviceCapabilities,
+        slmRuntime = slmRuntime,
+        modelStorage = modelStorage,
+        modelDownloader = modelDownloader,
+        transactionRepository = transactionRepository,
+        automaticProcessingPreferences = automaticProcessingPreferences,
+        slmProcessingPreferences = slmProcessingPreferences,
+        smsWorkController = smsWorkController,
+        selectedModelResidency = selectedModelResidency,
+        appFlowCoordinator = appFlowCoordinator,
+        homeSyncManager = homeSyncManager,
+        onboardingSyncManager = onboardingSyncManager,
+        onboardingRunGenerationStore = onboardingRunGenerationStore,
+        setupImportStore = setupImportStore,
+        permissionHealthReader = permissionHealthReader,
+        processingConfigurationRepository = processingConfigurationRepository,
+        smsWorkScheduler = smsWorkScheduler,
+        dailySyncPromptScheduler = dailySyncPromptScheduler,
+        appearancePreferences = appearancePreferences,
+        ioDispatcher = ioDispatcher,
+        alertSourcePreferences = alertSourcePreferences,
+        monitoredAppsRepository = monitoredAppsRepository,
+        notificationListenerHealth = notificationListenerHealth,
+        accountRepository = accountRepository,
+        modelDownloadLauncher = modelDownloadLauncher,
+        unusedMarker = false
+    )
+
+    internal constructor(
+        context: Context,
+        deviceCapabilities: DeviceCapabilities,
+        slmRuntime: SlmRuntime,
+        modelStorage: SlmModelStorage,
+        modelDownloader: ModelDownloader,
+        transactionRepository: TransactionRepository,
+        automaticProcessingPreferences: AutomaticProcessingPreferences,
+        slmProcessingPreferences: SlmProcessingPreferences,
+        smsWorkController: SmsWorkController,
+        selectedModelResidency: SelectedModelResidency,
+        appFlowCoordinator: SlmAppFlowCoordinator,
+        homeSyncManager: HomeSyncManager,
+        onboardingSyncManager: OnboardingSyncManager,
+        onboardingRunGenerationStore: OnboardingRunGenerationStore,
+        setupImportStore: SetupImportStore,
+        permissionHealthReader: SettingsPermissionHealthReader,
+        processingConfigurationRepository: ProcessingConfigurationRepository,
+        smsWorkScheduler: SmsWorkScheduler,
+        dailySyncPromptScheduler: DailySyncPromptScheduler,
+        appearancePreferences: AppearancePreferences,
+        ioDispatcher: CoroutineDispatcher
+    ) : this(
+        context = context,
+        deviceCapabilities = deviceCapabilities,
+        slmRuntime = slmRuntime,
+        modelStorage = modelStorage,
+        modelDownloader = modelDownloader,
+        transactionRepository = transactionRepository,
+        automaticProcessingPreferences = automaticProcessingPreferences,
+        slmProcessingPreferences = slmProcessingPreferences,
+        smsWorkController = smsWorkController,
+        selectedModelResidency = selectedModelResidency,
+        appFlowCoordinator = appFlowCoordinator,
+        homeSyncManager = homeSyncManager,
+        onboardingSyncManager = onboardingSyncManager,
+        onboardingRunGenerationStore = onboardingRunGenerationStore,
+        setupImportStore = setupImportStore,
+        permissionHealthReader = permissionHealthReader,
+        processingConfigurationRepository = processingConfigurationRepository,
+        smsWorkScheduler = smsWorkScheduler,
+        dailySyncPromptScheduler = dailySyncPromptScheduler,
+        appearancePreferences = appearancePreferences,
+        ioDispatcher = ioDispatcher,
+        alertSourcePreferences = null,
+        monitoredAppsRepository = null,
+        notificationListenerHealth = null,
+        accountRepository = null,
+        modelDownloadLauncher = null,
+        unusedMarker = false
+    )
 
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
@@ -215,10 +346,55 @@ class SettingsViewModel @Inject constructor(
             confirmedPrimaryCurrency = processingConfigurationRepository.confirmedPrimaryCurrency(),
             appearanceMode = appearancePreferences.appearanceMode.value,
             initialSetupModelPrepared =
-                setupImportStore.state.value.modelPrepared
+                setupImportStore.state.value.modelPrepared,
+            captureAppNotificationsEnabled = alertSourcePreferences?.appNotificationsEnabled?.value ?: true,
+            bankSmsEnabled = alertSourcePreferences?.bankSmsEnabled?.value ?: true,
+            notificationAccessGranted = notificationListenerHealth?.isPermissionGranted() ?: false,
+            notificationListenerConnected = notificationListenerHealth?.connected?.value ?: false,
+            sensitiveRedactionCount = alertSourcePreferences?.sensitiveRedactionCount?.value ?: 0
         )
         refreshPermissionHealth()
         applyRuntimeState(slmRuntime.state.value)
+
+        alertSourcePreferences?.let { prefs ->
+            viewModelScope.launch {
+                prefs.appNotificationsEnabled.collect { enabled ->
+                    _state.value = _state.value.copy(captureAppNotificationsEnabled = enabled)
+                }
+            }
+            viewModelScope.launch {
+                prefs.bankSmsEnabled.collect { enabled ->
+                    _state.value = _state.value.copy(bankSmsEnabled = enabled)
+                    refreshPermissionHealth()
+                }
+            }
+            viewModelScope.launch {
+                prefs.sensitiveRedactionCount.collect { count ->
+                    _state.value = _state.value.copy(sensitiveRedactionCount = count)
+                }
+            }
+        }
+        notificationListenerHealth?.let { health ->
+            viewModelScope.launch {
+                health.connected.collect { connected ->
+                    _state.value = _state.value.copy(notificationListenerConnected = connected)
+                }
+            }
+        }
+        monitoredAppsRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.observeMonitoredApps().collect { list ->
+                    _state.value = _state.value.copy(monitoredApps = list)
+                }
+            }
+        }
+        accountRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.getAll().collect { list ->
+                    _state.value = _state.value.copy(accounts = list)
+                }
+            }
+        }
 
         viewModelScope.launch {
             appearancePreferences.appearanceMode.collect { mode ->
@@ -412,6 +588,27 @@ class SettingsViewModel @Inject constructor(
             )
             return
         }
+        val headroom = ModelDownloadPreflight.checkDiskHeadroom(
+            targetDir = modelStorage.modelDirectory,
+            requiredModelBytes = tier.sizeMb.toLong() * 1024L * 1024L
+        )
+        if (headroom is ModelDownloadPreflight.Result.InsufficientSpace) {
+            _state.value = _state.value.copy(modelLoadError = headroom.message)
+            return
+        }
+        val onboardingCompleted = context
+            .getSharedPreferences(APP_SETTINGS, Context.MODE_PRIVATE)
+            .getBoolean(ONBOARDING_COMPLETED, false)
+        if (modelDownloadLauncher != null) {
+            _state.value = _state.value.copy(modelLoadError = null)
+            modelDownloadLauncher.startSettingsOrUpgradeDownload(
+                context = context,
+                tier = tier,
+                owner = DownloadOwner.SETTINGS,
+                autoLoad = onboardingCompleted
+            )
+            return
+        }
         downloadJob = viewModelScope.launch {
             val flowLease = appFlowCoordinator.tryEnter(SlmRuntimeOwner.SETTINGS_MANUAL)
             if (flowLease == null) {
@@ -528,7 +725,55 @@ class SettingsViewModel @Inject constructor(
 
     fun cancelDownload() {
         if (!initialModelManagementAvailable()) return
+        modelDownloadLauncher?.cancelDownload(context)
         downloadJob?.let(modelDownloader::cancel)
+    }
+
+    fun setAppNotificationsEnabled(enabled: Boolean) {
+        alertSourcePreferences?.setAppNotificationsEnabled(enabled)
+        _state.value = _state.value.copy(captureAppNotificationsEnabled = enabled)
+    }
+
+    fun setBankSmsEnabled(enabled: Boolean) {
+        alertSourcePreferences?.setBankSmsEnabled(enabled)
+        _state.value = _state.value.copy(bankSmsEnabled = enabled)
+        refreshPermissionHealth()
+    }
+
+    fun setMonitoredAppEnabled(packageName: String, enabled: Boolean) {
+        viewModelScope.launch(ioDispatcher) {
+            monitoredAppsRepository?.setAppEnabled(packageName, enabled)
+        }
+    }
+
+    fun refreshMonitoredApps() {
+        viewModelScope.launch(ioDispatcher) {
+            monitoredAppsRepository?.discoverAndSyncInstalledApps()
+        }
+    }
+
+    fun requestNotificationListenerRebind() {
+        val status = notificationListenerHealth?.ensureBoundIfPermitted() ?: return
+        _state.value = _state.value.copy(
+            notificationAccessGranted = status.permissionGranted,
+            notificationListenerConnected = status.connected
+        )
+    }
+
+    fun resetSensitiveRedactionDiagnostics() {
+        alertSourcePreferences?.resetSensitiveRedactionCount()
+    }
+
+    fun renameAccount(accountId: String, newName: String) {
+        viewModelScope.launch(ioDispatcher) {
+            accountRepository?.renameAccount(accountId, newName)
+        }
+    }
+
+    fun mergeAccounts(sourceAccountId: String, targetAccountId: String) {
+        viewModelScope.launch(ioDispatcher) {
+            accountRepository?.mergeAccounts(sourceAccountId, targetAccountId)
+        }
     }
 
     fun loadSelectedModel() {
@@ -816,9 +1061,12 @@ class SettingsViewModel @Inject constructor(
 
     fun refreshPermissionHealth() {
         val health = permissionHealthReader.read()
-        val smsPermissionGranted =
+        val rawSmsPermissionGranted =
             health.readSmsPermissionGranted &&
                 health.receiveSmsPermissionGranted
+        val bankSmsEnabled = alertSourcePreferences?.bankSmsEnabled?.value ?: true
+        val effectiveSmsGranted = !bankSmsEnabled || rawSmsPermissionGranted
+        val listenerStatus = notificationListenerHealth?.currentStatus()
         _state.value = _state.value.copy(
             readSmsPermissionGranted = health.readSmsPermissionGranted,
             receiveSmsPermissionGranted = health.receiveSmsPermissionGranted,
@@ -829,10 +1077,20 @@ class SettingsViewModel @Inject constructor(
             progressNotificationChannelEnabled =
                 health.progressNotificationChannelEnabled,
             dailyPromptChannelEnabled = health.dailyPromptChannelEnabled,
-            notificationPermissionGranted = health.progressNotificationsHealthy
+            notificationPermissionGranted = health.progressNotificationsHealthy,
+            bankSmsEnabled = bankSmsEnabled,
+            captureAppNotificationsEnabled =
+                alertSourcePreferences?.appNotificationsEnabled?.value
+                    ?: _state.value.captureAppNotificationsEnabled,
+            notificationAccessGranted = listenerStatus?.permissionGranted
+                ?: _state.value.notificationAccessGranted,
+            notificationListenerConnected = listenerStatus?.connected
+                ?: _state.value.notificationListenerConnected,
+            sensitiveRedactionCount = alertSourcePreferences?.sensitiveRedactionCount?.value
+                ?: _state.value.sensitiveRedactionCount
         )
-        setupImportStore.reconcilePermission(smsPermissionGranted)
-        if (!smsPermissionGranted) {
+        setupImportStore.reconcilePermission(effectiveSmsGranted)
+        if (!effectiveSmsGranted) {
             requestActiveSmsProcessingStopForPermissionLoss()
         }
     }
@@ -949,6 +1207,8 @@ class SettingsViewModel @Inject constructor(
                                 transactionRepository.clearDatabase()
                                 processingConfigurationRepository.clear()
                                 automaticProcessingPreferences.resetToDefaults()
+                                alertSourcePreferences?.bumpDeletionEpoch()
+                                alertSourcePreferences?.resetForLocalErase()
                             },
                             cancelFinancialNotifications = {
                                 NotificationManagerCompat.from(context).cancelAll()
