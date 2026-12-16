@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project("pocketfinancer_llm")
+project("stillcent_llm")
 
 # ── llama.cpp ────────────────────────────────────────────────────────────────
 # FetchContent pulls llama.cpp at a pinned commit so builds are reproducible.
@@ -41,15 +41,15 @@ endif()
 FetchContent_MakeAvailable(llama_cpp)
 
 # ── JNI bridge ───────────────────────────────────────────────────────────────
-add_library(pocketfinancer_llm SHARED llama_jni.cpp)
+add_library(stillcent_llm SHARED llama_jni.cpp)
 
-target_include_directories(pocketfinancer_llm PRIVATE
+target_include_directories(stillcent_llm PRIVATE
     ${llama_cpp_SOURCE_DIR}/include
     ${llama_cpp_SOURCE_DIR}/ggml/include
     ${llama_cpp_SOURCE_DIR}/common
 )
 
-target_link_libraries(pocketfinancer_llm
+target_link_libraries(stillcent_llm
     llama
     llama-common
     ggml
@@ -57,4 +57,4 @@ target_link_libraries(pocketfinancer_llm
     log
 )
 
-target_link_options(pocketfinancer_llm PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_options(stillcent_llm PRIVATE "-Wl,-z,max-page-size=16384")

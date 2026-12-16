@@ -1,12 +1,14 @@
-# Pocket Financer — Android
+# StillCent — Android
 
-[![CI](https://img.shields.io/github/actions/workflow/status/pocket-financer/pocket-financer-android/ci.yml?branch=main&style=flat-square&logo=github)](https://github.com/pocket-financer/pocket-financer-android/actions)
-[![Latest Release](https://img.shields.io/github/v/release/pocket-financer/pocket-financer-android?style=flat-square&label=Download%20APK&logo=android&color=green)](https://github.com/pocket-financer/pocket-financer-android/releases/latest)
+> **StillCent — On-device money tracking. No logging. No cloud. Every cent.**
+
+[![CI](https://img.shields.io/github/actions/workflow/status/stillcent/stillcent-android/ci.yml?branch=main&style=flat-square&logo=github)](https://github.com/stillcent/stillcent-android/actions)
+[![Latest Release](https://img.shields.io/github/v/release/stillcent/stillcent-android?style=flat-square&label=Download%20APK&logo=android&color=green)](https://github.com/stillcent/stillcent-android/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Android_8.0%2B_64--bit-3DDC84?style=flat-square&logo=android&logoColor=white)](https://developer.android.com/)
 [![Language](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Database](https://img.shields.io/badge/Database-SQLCipher_Room_AES--256-005C8A?style=flat-square&logo=sqlite&logoColor=white)](https://www.zetetic.net/sqlcipher/)
 
-Pocket Financer is a **privacy-first, on-device financial tracker** for Android
+StillCent is a **privacy-first, on-device financial tracker** for Android
 that turns transactional bank, card, and UPI SMS alerts into an encrypted local
 ledger, interactive Cash-Flow Heatmap, and Monthly Statement—with **zero cloud
 inference, zero analytics trackers, and zero financial data leaving the device**.
@@ -23,17 +25,17 @@ supported.
 
 ## Ecosystem Repositories
 
-- **[pocket-financer-android](https://github.com/pocket-financer/pocket-financer-android)** —
+- **[stillcent-android](https://github.com/stillcent/stillcent-android)** —
   Android app (Kotlin, Jetpack Compose, Room + SQLCipher, `llama.cpp` JNI).
-- **[pocket-financer-intelligence](https://github.com/pocket-financer/pocket-financer-intelligence)** —
-  Canonical SMS processing contracts (`pocketfinancer.sms-pipeline/1`), golden
+- **[stillcent-intelligence](https://github.com/stillcent/stillcent-intelligence)** —
+  Canonical SMS processing contracts (`stillcent.alert-pipeline/2`), golden
   prefilter vectors, prompt/grammar artifacts, and model evaluation.
-- **[pocket-financer-ios](https://github.com/pocket-financer/pocket-financer-ios)** —
+- **[stillcent-ios](https://github.com/stillcent/stillcent-ios)** —
   Sibling iOS client sharing the same SMS processing contracts.
 
 ## Key Capabilities
 
-- **Consolidated On-Device SMS Pipeline (`pocketfinancer.sms-pipeline/1`)**:
+- **Consolidated On-Device SMS Pipeline (`stillcent.alert-pipeline/2`)**:
   Deterministic `SmsPrefilter` (`sms-prefilter/1`) drops obvious
   non-transactional alerts (OTPs, promos, collect/mandate requests, telecom,
   brokerage summaries) pre-SLM as body-free `tombstoned_excluded` records.
@@ -69,7 +71,7 @@ supported.
 ## Module Architecture
 
 ```text
-pocket-financer-android/
+stillcent-android/
 ├── :app        Jetpack Compose Rams Counterbalance UI, 3-tab shell (Home/Transactions/Settings), Review, Live Inspector
 ├── :pipeline   Consolidated SMS coordinator, SmsPrefilter, StructuralSmsAnalyzer, validator, WorkManager
 ├── :inference  Process-wide SlmRuntimeCoordinator, llama.cpp C++/JNI engine, model downloader
@@ -121,8 +123,8 @@ ndk.dir=/path/to/android-sdk/ndk/27.3.13750724
 
 ```bash
 # Clone
-git clone https://github.com/pocket-financer/pocket-financer-android.git
-cd pocket-financer-android
+git clone https://github.com/stillcent/stillcent-android.git
+cd stillcent-android
 
 # Run all unit tests across all 6 modules
 ./gradlew testDebugUnitTest --no-daemon --stacktrace
@@ -133,7 +135,7 @@ cd pocket-financer-android
 # Run Android lint
 ./gradlew lintDebug --no-daemon --stacktrace
 
-# Build the debug APK (com.pocketfinancer.debug)
+# Build the debug APK (com.stillcent.debug)
 ./gradlew :app:assembleDebug --no-daemon --stacktrace
 ```
 
@@ -161,4 +163,4 @@ use, modify, or redistribute its code or assets.
 ## Acknowledgments
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) — core local inference engine.
-- [Pocket Financer Intelligence](https://github.com/pocket-financer/pocket-financer-intelligence) — shared SMS contracts, golden vectors, and model evaluation.
+- [StillCent Intelligence](https://github.com/stillcent/stillcent-intelligence) — shared SMS contracts, golden vectors, and model evaluation.

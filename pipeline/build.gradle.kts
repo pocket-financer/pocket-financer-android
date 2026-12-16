@@ -8,7 +8,7 @@ plugins {
 }
 
 android {
-    namespace = "com.pocketfinancer.pipeline"
+    namespace = "com.stillcent.pipeline"
     compileSdk = 36
 
     defaultConfig {

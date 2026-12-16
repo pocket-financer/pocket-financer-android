@@ -8,7 +8,7 @@ plugins {
 }
 
 android {
-    namespace = "com.pocketfinancer.sms"
+    namespace = "com.stillcent.sms"
     compileSdk = 36
 
     defaultConfig {

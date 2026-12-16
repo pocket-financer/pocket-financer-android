@@ -9,7 +9,7 @@ plugins {
 }
 
 android {
-    namespace = "com.pocketfinancer.data"
+    namespace = "com.stillcent.data"
     compileSdk = 36
 
     defaultConfig {

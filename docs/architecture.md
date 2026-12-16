@@ -1,6 +1,6 @@
 # Architecture & Invariants
 
-Pocket Financer Android is a 6-module Kotlin/Android application implementing an
+StillCent Android is a 6-module Kotlin/Android application implementing an
 offline, encrypted, grounded SMS financial processing pipeline.
 
 ## Module Graph
@@ -17,10 +17,10 @@ offline, encrypted, grounded SMS financial processing pipeline.
   └── :hardware   DeviceCapabilities profiler, SlmSelector, active tier resolution
 ```
 
-## Consolidated SMS Pipeline (`pocketfinancer.sms-pipeline/1`)
+## Consolidated SMS Pipeline (`stillcent.alert-pipeline/2`)
 
 All new SMS operations execute through one contract release
-(`pocketfinancer.sms-pipeline/1`) coordinated by
+(`stillcent.alert-pipeline/2`) coordinated by
 `DefaultSmsProcessingCoordinator`.
 
 ```mermaid
@@ -88,7 +88,7 @@ flowchart LR
 ## Cross-Repo Contract Synchronization
 
 Canonical contract files are owned by
-[pocket-financer-intelligence](https://github.com/pocket-financer/pocket-financer-intelligence):
+[stillcent-intelligence](https://github.com/stillcent/stillcent-intelligence):
 
 - **Android packaged assets** (`pipeline/src/main/assets/sms_processing/`):
   `release-manifest.json` plus 17 Android artifacts (prompt, GBNF grammar, 7
@@ -127,7 +127,7 @@ Canonical contract files are owned by
   Initialization fails closed if Keystore is unavailable. Explicit schema
   migrations cover `v1 -> v8` and preserve stored `native-integration-v4`,
   `native-integration-v5`, and `native-integration-v6` history alongside
-  `pocketfinancer.sms-pipeline/1`.
+  `stillcent.alert-pipeline/2`.
 - **Opt-in automatic background work**: `SmsReceiver` and `SmsWorkSchedulerImpl`
   check `AutomaticProcessingPreferences` inside a serialized consistency
   boundary. When enabled, raw SMS evidence is admitted into the encrypted Room

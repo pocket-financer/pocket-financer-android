@@ -1,6 +1,6 @@
-# Releasing Pocket Financer Android
+# Releasing StillCent Android
 
-Pocket Financer Android uses **Release Please** as a controlled publication
+StillCent Android uses **Release Please** as a controlled publication
 gate. Routine changes merge to `main` via short-lived pull requests, while a
 stable signed APK is published only when the repository owner explicitly merges
 the automated Release Please pull request.
@@ -40,9 +40,9 @@ versionCode = major * 1,000,000 + minor * 1,000 + patch
 ```
 
 Minor and patch components must be `0..999`, and `versionCode` must be in
-`1..2,100,000,000`. Debug builds use application ID `com.pocketfinancer.debug`
+`1..2,100,000,000`. Debug builds use application ID `com.stillcent.debug`
 and `-debug` suffix so they coexist safely with stable builds
-(`com.pocketfinancer`).
+(`com.stillcent`).
 
 `.github/workflows/release.yml`, `release-please-config.json`, and
 `.release-please-manifest.json` manage releases:
@@ -75,7 +75,7 @@ The `build-and-publish` job (75-minute timeout, `environment: release`,
 5. Rejects any unsigned APK, validates `versionName` via `aapt`, verifies the
    signature via `apksigner`, and confirms the signer SHA-256 fingerprint matches
    `release-signing-cert.sha256`.
-6. Generates `pocket-financer-<tag>.apk` and `.sha256`, preserves mapping/native
+6. Generates `stillcent-<tag>.apk` and `.sha256`, preserves mapping/native
    symbols/lint diagnostics for 90 days, uploads verified assets, publishes the
    draft release as stable and latest, and always deletes the temporary keystore.
 
@@ -86,7 +86,7 @@ signing).
 ### Branch Protection & Dependency Automation
 
 Live `main` branch controls for
-`pocket-financer/pocket-financer-android`:
+`stillcent/stillcent-android`:
 
 - Pull requests required; required status check **`Build, lint, and unit tests`**
   with up-to-date branch (`strict: true`).
@@ -117,13 +117,13 @@ repo, with at least two encrypted offline backups):
 
 ```powershell
 keytool -genkeypair -v `
-  -keystore pocket-financer-release.jks `
-  -alias pocket-financer `
+  -keystore stillcent-release.jks `
+  -alias stillcent `
   -keyalg RSA `
   -keysize 4096 `
   -validity 10000
 
-$keystoreBytes = [IO.File]::ReadAllBytes((Resolve-Path ".\pocket-financer-release.jks"))
+$keystoreBytes = [IO.File]::ReadAllBytes((Resolve-Path ".\stillcent-release.jks"))
 $keystoreBase64 = [Convert]::ToBase64String($keystoreBytes)
 $keystoreBase64 | gh secret set ANDROID_RELEASE_KEYSTORE_BASE64
 Remove-Variable keystoreBase64, keystoreBytes
@@ -139,11 +139,11 @@ Confirm secret presence without printing values via `gh secret list`.
 
 Every stable APK updating existing installations must preserve:
 
-1. Application ID `com.pocketfinancer`.
+1. Application ID `com.stillcent`.
 2. Strictly increasing `versionCode` (`major * 1,000,000 + minor * 1,000 + patch`).
 3. The same production signing certificate matching `release-signing-cert.sha256`
    (established with the initial stable baseline
-   [v1.0.0](https://github.com/pocket-financer/pocket-financer-android/releases/tag/v1.0.0),
+   [v1.0.0](https://github.com/stillcent/stillcent-android/releases/tag/v1.0.0),
    signer SHA-256
    `08:65:6A:08:56:A1:C1:4E:30:4E:8E:C9:F6:06:82:F8:EC:7C:E4:09:DB:CC:A9:61:07:75:D5:2F:BC:88:45:B1`).
 
@@ -166,11 +166,11 @@ For every published release (`<tag>` = e.g. `v1.2.0`):
 
 ```powershell
 # Download assets from the GitHub Release and verify checksum
-Get-FileHash .\pocket-financer-<tag>.apk -Algorithm SHA256
-Get-Content .\pocket-financer-<tag>.apk.sha256
+Get-FileHash .\stillcent-<tag>.apk -Algorithm SHA256
+Get-Content .\stillcent-<tag>.apk.sha256
 
 # Verify signature and compare SHA-256 fingerprint against release-signing-cert.sha256
-apksigner verify --verbose --print-certs .\pocket-financer-<tag>.apk
+apksigner verify --verbose --print-certs .\stillcent-<tag>.apk
 ```
 
 Smoke-test the downloaded APK on a clean test device across launch, onboarding,

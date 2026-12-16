@@ -8,7 +8,7 @@ plugins {
 }
 
 android {
-    namespace = "com.pocketfinancer.hardware"
+    namespace = "com.stillcent.hardware"
     compileSdk = 36
 
     defaultConfig {
