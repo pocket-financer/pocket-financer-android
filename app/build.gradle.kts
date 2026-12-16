@@ -53,11 +53,11 @@ val missingReleaseSigningValues = releaseSigningEnvironment
 val hasReleaseSigningConfiguration = missingReleaseSigningValues.isEmpty()
 
 android {
-    namespace = "com.pocketfinancer"
+    namespace = "com.stillcent"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.pocketfinancer"
+        applicationId = "com.stillcent"
         minSdk = 26
         targetSdk = 36
         versionCode = appVersion.code

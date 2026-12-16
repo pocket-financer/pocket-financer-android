@@ -233,7 +233,7 @@ static auto log_callback = [](ggml_log_level level, const char * text, void * /*
 // ── nativeLoadModel ─────────────────────────────────────────────────────────
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeLoadModel(
+Java_com_stillcent_inference_LlamaEngine_nativeLoadModel(
     JNIEnv *env, jclass /*clazz*/,
     jstring jpath, jint n_ctx, jint n_gpu_layers, jint n_threads, jboolean has_fp16) {
 
@@ -292,7 +292,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeLoadModel(
 // ── Request-scoped operation lifecycle ─────────────────────────────────────
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeBeginOperation(
+Java_com_stillcent_inference_LlamaEngine_nativeBeginOperation(
     JNIEnv */*env*/, jclass /*clazz*/, jlong handle, jlong operation_id) {
     auto *inst = jlong_to_instance(handle);
     if (!inst || !inst->ctx || operation_id == 0) {
@@ -320,7 +320,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeBeginOperation(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeEndOperation(
+Java_com_stillcent_inference_LlamaEngine_nativeEndOperation(
     JNIEnv */*env*/, jclass /*clazz*/, jlong handle, jlong operation_id) {
     auto *inst = jlong_to_instance(handle);
     if (!operation_matches(inst, operation_id)) {
@@ -335,7 +335,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeEndOperation(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeWasStopped(
+Java_com_stillcent_inference_LlamaEngine_nativeWasStopped(
     JNIEnv */*env*/, jclass /*clazz*/, jlong handle, jlong operation_id) {
     return operation_stopped(jlong_to_instance(handle), operation_id)
         ? JNI_TRUE
@@ -345,7 +345,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeWasStopped(
 // ── nativeCompletion ────────────────────────────────────────────────────────
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
+Java_com_stillcent_inference_LlamaEngine_nativeCompletion(
     JNIEnv *env, jclass /*clazz*/,
     jlong handle,
     jlong operation_id,
@@ -393,7 +393,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
         inst->n_past = 0;
     } else if (inst->n_past + n_tokens > n_ctx) {
         // Fallback if cache + new tokens exceeds context size
-        __android_log_print(ANDROID_LOG_WARN, "PocketFinancer",
+        __android_log_print(ANDROID_LOG_WARN, "StillCent",
                             "nativeCompletion: Cache + prompt (%d + %d) exceeds context size (%d). Resetting cache.",
                             inst->n_past, n_tokens, n_ctx);
         llama_memory_seq_rm(llama_get_memory(inst->ctx), 0, -1, -1);
@@ -406,7 +406,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
         int keep = n_ctx - keep_space;
         int to_delete = n_tokens - keep;
         if (to_delete > 0) {
-            __android_log_print(ANDROID_LOG_WARN, "PocketFinancer",
+            __android_log_print(ANDROID_LOG_WARN, "StillCent",
                                 "nativeCompletion: prompt size (%d) exceeds context size (%d). Truncating oldest %d tokens.",
                                 n_tokens, n_ctx, to_delete);
             tokens.erase(tokens.begin(), tokens.begin() + to_delete);
@@ -428,7 +428,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
         env->DeleteLocalRef(callback_class);
     }
 
-    __android_log_print(ANDROID_LOG_INFO, "PocketFinancer",
+    __android_log_print(ANDROID_LOG_INFO, "StillCent",
                         "nativeCompletion: jkeep_cache=%d, n_tokens=%d, inst->n_past=%d, kv_min=%d, kv_max=%d",
                         jkeep_cache, n_tokens, inst->n_past,
                         llama_memory_seq_pos_min(llama_get_memory(inst->ctx), 0),
@@ -508,7 +508,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeCompletion(
 
             // Context size limit safety check
             if (inst->n_past >= n_ctx) {
-                __android_log_print(ANDROID_LOG_WARN, "PocketFinancer",
+                __android_log_print(ANDROID_LOG_WARN, "StillCent",
                                     "nativeCompletion: context size limit reached (%d/%d), stopping generation.",
                                     inst->n_past, n_ctx);
                 break;
@@ -766,7 +766,7 @@ static int parse_chat_messages_json(const char *json, llama_chat_message *out, i
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeApplyChatTemplate(
+Java_com_stillcent_inference_LlamaEngine_nativeApplyChatTemplate(
     JNIEnv *env, jclass /*clazz*/,
     jlong handle, jlong operation_id, jstring jmessages,
     jboolean add_assistant_prefix) {
@@ -835,7 +835,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeApplyChatTemplate(
 // ── nativeGetPerfData ───────────────────────────────────────────────────────
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeGetPerfData(
+Java_com_stillcent_inference_LlamaEngine_nativeGetPerfData(
     JNIEnv *env, jclass /*clazz*/, jlong handle, jlong operation_id) {
 
     auto *inst = jlong_to_instance(handle);
@@ -859,7 +859,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeGetPerfData(
 // ── nativeStop ──────────────────────────────────────────────────────────────
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeStop(
+Java_com_stillcent_inference_LlamaEngine_nativeStop(
     JNIEnv */*env*/, jclass /*clazz*/, jlong handle, jlong operation_id) {
     auto *inst = jlong_to_instance(handle);
     if (!inst || operation_id == 0) {
@@ -899,7 +899,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeStop(
 // ── nativeUnloadModel ───────────────────────────────────────────────────────
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeUnloadModel(
+Java_com_stillcent_inference_LlamaEngine_nativeUnloadModel(
     JNIEnv */*env*/, jclass /*clazz*/, jlong handle) {
     auto *inst = jlong_to_instance(handle);
     if (!inst) return JNI_TRUE;
@@ -923,7 +923,7 @@ Java_com_pocketfinancer_inference_LlamaEngine_nativeUnloadModel(
 // ── nativeTokenize ─────────────────────────────────────────────────────────
 
 extern "C" JNIEXPORT jintArray JNICALL
-Java_com_pocketfinancer_inference_LlamaEngine_nativeTokenize(
+Java_com_stillcent_inference_LlamaEngine_nativeTokenize(
     JNIEnv *env, jclass /*clazz*/, jlong handle, jlong operation_id,
     jstring jtext, jboolean add_special) {
 

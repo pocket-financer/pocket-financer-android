@@ -12,13 +12,13 @@
         android:required="false" />
 
     <application
-        android:name=".PocketFinancerApp"
+        android:name=".StillCentApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="Pocket Financer"
+        android:label="StillCent"
         android:supportsRtl="true"
-        android:theme="@style/Theme.PocketFinancer">
+        android:theme="@style/Theme.StillCent">
 
         <service
             android:name=".ui.onboarding.OnboardingService"
@@ -38,7 +38,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.PocketFinancer">
+            android:theme="@style/Theme.StillCent">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -46,7 +46,7 @@
         </activity>
 
         <receiver
-            android:name="com.pocketfinancer.sms.SmsReceiver"
+            android:name="com.stillcent.sms.SmsReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_SMS">
             <intent-filter>

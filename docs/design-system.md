@@ -1,6 +1,6 @@
 # Design System — Rams Counterbalance
 
-Pocket Financer uses the **Rams Counterbalance** visual language:
+StillCent uses the **Rams Counterbalance** visual language:
 warm tactile surfaces, 1dp hairlines, zero drop shadows or gradients, tabular
 monospace figures (`tnum`), and full **Paper Light** + **Carbon Dark** support
 with an in-app `Auto / Light / Dark` appearance preference (default `Auto`,
@@ -11,18 +11,18 @@ interaction specs across Android and iOS.
 
 Centralized definitions live in:
 
-- [Color.kt](../app/src/main/java/com/pocketfinancer/ui/theme/Color.kt) —
+- [Color.kt](../app/src/main/java/com/stillcent/ui/theme/Color.kt) —
   `DirectionBColors` (`LightDirectionBColors`, `DarkDirectionBColors`), 4-step
   heatmap outflow/inflow scales, and `DirectionBRadii`.
-- [Theme.kt](../app/src/main/java/com/pocketfinancer/ui/theme/Theme.kt) —
-  `PocketFinancerTheme` and `PocketFinancerTheme.colors` composition local.
-- [AppearancePreferences.kt](../app/src/main/java/com/pocketfinancer/ui/theme/AppearancePreferences.kt) —
+- [Theme.kt](../app/src/main/java/com/stillcent/ui/theme/Theme.kt) —
+  `StillCentTheme` and `StillCentTheme.colors` composition local.
+- [AppearancePreferences.kt](../app/src/main/java/com/stillcent/ui/theme/AppearancePreferences.kt) —
   persisted `AppearanceMode` (`AUTO`, `LIGHT`, `DARK`) in `.app_settings`.
-- [RamsCounterbalanceMark.kt](../app/src/main/java/com/pocketfinancer/ui/theme/RamsCounterbalanceMark.kt) —
+- [RamsCounterbalanceMark.kt](../app/src/main/java/com/stillcent/ui/theme/RamsCounterbalanceMark.kt) —
   adaptive vector brand mark (`#121315` / `#FAF8F4` with `#DF4926` / `#E85B3A` vermilion pivot).
-- [Type.kt](../app/src/main/java/com/pocketfinancer/ui/theme/Type.kt) —
-  Material 3 typography baseline (`PocketFinancerTypography`) with `tnum`.
-- [AppTypography.kt](../app/src/main/java/com/pocketfinancer/ui/theme/AppTypography.kt) —
+- [Type.kt](../app/src/main/java/com/stillcent/ui/theme/Type.kt) —
+  Material 3 typography baseline (`StillCentTypography`) with `tnum`.
+- [AppTypography.kt](../app/src/main/java/com/stillcent/ui/theme/AppTypography.kt) —
   domain-specific semantic aliases.
 
 ## 1. Dual-Font Pairing Rule
@@ -39,7 +39,7 @@ Keep this pairing consistent across **Home**, **Transactions**, **Review / Edit*
 ## 2. Core Surface & Color Rules
 
 1. **Zero legacy `M3_*` constants**: Always read colors from
-   `PocketFinancerTheme.colors` (`canvas`, `surface`, `surfaceRecessed`,
+   `StillCentTheme.colors` (`canvas`, `surface`, `surfaceRecessed`,
    `inkPrimary`, `inkMuted`, `rule`, `ruleStrong`, `vermilion`, `vermilionSoft`,
    `green`, `greenSoft`, `amber`, `amberSoft`, `heatmap*`).
 2. **Hairline hierarchy, zero elevation**: Cards (`16.dp` radius) and rows

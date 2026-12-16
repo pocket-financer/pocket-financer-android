@@ -2,7 +2,7 @@
 
 #include <android/log.h>
 
-#define LOG_TAG "pocketfinancer_llm"
+#define LOG_TAG "stillcent_llm"
 
 #define LOG_INF(fmt, ...) \
     __android_log_print(ANDROID_LOG_INFO, LOG_TAG, fmt, ##__VA_ARGS__)

@@ -8,7 +8,7 @@ plugins {
 }
 
 android {
-    namespace = "com.pocketfinancer.notifications"
+    namespace = "com.stillcent.notifications"
     compileSdk = 36
 
     defaultConfig {

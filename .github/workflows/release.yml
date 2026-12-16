@@ -163,7 +163,7 @@ jobs:
             fi
           done
           umask 077
-          keystore_path="$RUNNER_TEMP/pocket-financer-release.jks"
+          keystore_path="$RUNNER_TEMP/stillcent-release.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
           test -s "$keystore_path"
           echo "ANDROID_RELEASE_KEYSTORE_PATH=$keystore_path" >> "$GITHUB_ENV"
@@ -220,7 +220,7 @@ jobs:
           fi
 
           mkdir -p dist
-          apk_name="pocket-financer-$RELEASE_TAG.apk"
+          apk_name="stillcent-$RELEASE_TAG.apk"
           cp "$apk" "dist/$apk_name"
           (
             cd dist
@@ -266,4 +266,4 @@ jobs:
       - name: Remove temporary signing material
         if: always()
         shell: bash
-        run: rm -f "$RUNNER_TEMP/pocket-financer-release.jks"
+        run: rm -f "$RUNNER_TEMP/stillcent-release.jks"

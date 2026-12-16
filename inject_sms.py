@@ -62,9 +62,9 @@ def main():
         type=Path,
         default=(
             Path(__file__).resolve().parent.parent
-            / "pocket-financer-intelligence" / "DATA" / "extraction_ds.jsonl"
+            / "stillcent-intelligence" / "DATA" / "extraction_ds.jsonl"
         ),
-        help="JSONL dataset (default: the sibling pocket-financer-intelligence checkout)",
+        help="JSONL dataset (default: the sibling stillcent-intelligence checkout)",
     )
     parser.add_argument(
         "--adb",

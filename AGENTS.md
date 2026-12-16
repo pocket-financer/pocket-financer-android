@@ -1,13 +1,13 @@
-# Pocket Financer Android — Repository Instructions
+# StillCent Android — Repository Instructions
 
 This file is the single source of truth for engineers and coding agents working
-in `pocket-financer-android`. Always verify documentation against the current
+in `stillcent-android`. Always verify documentation against the current
 code before relying on it.
 
 Supporting guides:
 
 - [docs/architecture.md](docs/architecture.md) — module boundaries, consolidated
-  SMS pipeline (`pocketfinancer.sms-pipeline/1`), runtime/model identity, and
+  SMS pipeline (`stillcent.alert-pipeline/2`), runtime/model identity, and
   encryption/privacy invariants.
 - [docs/design-system.md](docs/design-system.md) — Rams Counterbalance
   Paper Light / Carbon Dark tokens, `AppTypography` aliases, and spacing grid.
@@ -28,7 +28,7 @@ with complete authority over its code and design.
 
 ```text
 :app        Jetpack Compose Rams Counterbalance UI (Paper Light & Carbon Dark), 3-tab shell, Review/Edit, Live Inspector
-:pipeline   SMS orchestration (pocketfinancer.sms-pipeline/1), prefilter, validation, routing
+:pipeline   SMS orchestration (stillcent.alert-pipeline/2), prefilter, validation, routing
 :inference  Process-wide llama.cpp/JNI runtime, NonThinkingOutputGuard, model downloads
 :data       SQLCipher Room v8 database, migrations, repositories, review/feedback store
 :sms        BroadcastReceiver intake and Android Telephony inbox reader
@@ -37,7 +37,7 @@ with complete authority over its code and design.
 
 ## Core Architecture & Privacy Invariants
 
-1. **Consolidated SMS pipeline (`pocketfinancer.sms-pipeline/1`)**:
+1. **Consolidated SMS pipeline (`stillcent.alert-pipeline/2`)**:
    - Unambiguously non-transactional alerts are excluded pre-SLM by
      `SmsPrefilter` (`sms-prefilter/1`) and settled as body-free
      `tombstoned_excluded` records.
@@ -53,7 +53,7 @@ with complete authority over its code and design.
    - Contract assets live in `pipeline/src/main/assets/sms_processing/` (pinned
      to LF via `.gitattributes` and SHA-256 verified at runtime by
      `SmsContractAssets`) and are synchronized from
-     `pocket-financer-intelligence`. Never mutate contract bytes or weaken hash
+     `stillcent-intelligence`. Never mutate contract bytes or weaken hash
      checks locally.
 2. **Process-wide SLM runtime boundary**:
    - Production inference callers must go through `SlmRuntime` /

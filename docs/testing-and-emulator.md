@@ -1,6 +1,6 @@
 # Testing & Emulator Guide
 
-All automated tests, scripts, and manual fixtures in Pocket Financer Android
+All automated tests, scripts, and manual fixtures in StillCent Android
 must be **100% synthetic**. Never commit or log real SMS bodies, phone numbers,
 bank account identifiers, or personal filesystem paths.
 
@@ -43,15 +43,15 @@ Run from the repository root (`.\gradlew.bat` on Windows PowerShell,
 # 3. Android lint
 .\gradlew.bat lintDebug --no-daemon --stacktrace
 
-# 4. Build debug APK (com.pocketfinancer.debug)
+# 4. Build debug APK (com.stillcent.debug)
 .\gradlew.bat :app:assembleDebug --no-daemon --stacktrace
 ```
 
 Targeted module examples:
 
 ```powershell
-.\gradlew.bat :pipeline:testDebugUnitTest --tests "com.pocketfinancer.pipeline.sms.SmsPrefilterTest" --no-daemon
-.\gradlew.bat :data:testDebugUnitTest --tests "com.pocketfinancer.data.db.AppDatabaseMigrationTest" --no-daemon
+.\gradlew.bat :pipeline:testDebugUnitTest --tests "com.stillcent.pipeline.sms.SmsPrefilterTest" --no-daemon
+.\gradlew.bat :data:testDebugUnitTest --tests "com.stillcent.data.db.AppDatabaseMigrationTest" --no-daemon
 ```
 
 ### Windows Line-Ending Verification
@@ -67,12 +67,12 @@ the working tree line endings (`git add --renormalize` is not needed; use
 ### Install & Launch Debug Build
 
 ```powershell
-# Build and install com.pocketfinancer.debug
+# Build and install com.stillcent.debug
 .\gradlew.bat installDebug --no-daemon
 
 # Restart the app cleanly
-adb shell am force-stop com.pocketfinancer.debug
-adb shell am start -n com.pocketfinancer.debug/com.pocketfinancer.MainActivity
+adb shell am force-stop com.stillcent.debug
+adb shell am start -n com.stillcent.debug/com.stillcent.MainActivity
 ```
 
 ### Run Connected Instrumentation Suites
@@ -89,7 +89,7 @@ run it against an already-populated synthetic debug emulator:
 
 ```powershell
 .\gradlew.bat :app:assembleDebugAndroidTest --no-daemon
-adb shell am instrument -w -e smsSyntheticAudit true -e class com.pocketfinancer.ui.smsprocessing.SmsSyntheticRuntimeAuditTest com.pocketfinancer.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb shell am instrument -w -e smsSyntheticAudit true -e class com.stillcent.ui.smsprocessing.SmsSyntheticRuntimeAuditTest com.stillcent.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
 ### Synthetic SMS Injection on an Emulator
@@ -108,11 +108,11 @@ adb shell am instrument -w -e smsSyntheticAudit true -e class com.pocketfinancer
    > Never run it on a device or AVD with messages you need to keep.
 
    ```powershell
-   python inject_sms.py --dataset /path/to/pocket-financer-intelligence/DATA/extraction_ds.jsonl
+   python inject_sms.py --dataset /path/to/stillcent-intelligence/DATA/extraction_ds.jsonl
    ```
 
    Without `--dataset`, the script looks for a sibling
-   `../pocket-financer-intelligence/DATA/extraction_ds.jsonl` checkout.
+   `../stillcent-intelligence/DATA/extraction_ds.jsonl` checkout.
 
 ### Useful `adb` Debugging Commands
 
@@ -122,8 +122,8 @@ adb shell uiautomator dump /sdcard/window_dump.xml
 adb pull /sdcard/window_dump.xml .\window_dump.xml
 
 # Inspect app-private downloaded GGUF models
-adb shell run-as com.pocketfinancer.debug ls -la files/models/
+adb shell run-as com.stillcent.debug ls -la files/models/
 
 # Inspect recent logs (remember: never share logs containing private data)
-adb logcat -d -s PocketFinancer:D AndroidRuntime:E
+adb logcat -d -s StillCent:D AndroidRuntime:E
 ```

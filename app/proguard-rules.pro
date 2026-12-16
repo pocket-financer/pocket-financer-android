@@ -1,4 +1,4 @@
-# ProGuard rules for Pocket Financer
+# ProGuard rules for StillCent
 
 # Keep JNI methods
 -keepclasseswithmembernames class * {
@@ -6,14 +6,14 @@
 }
 
 # Keep Room entities
--keep class com.pocketfinancer.data.db.entity.** { *; }
+-keep class com.stillcent.data.db.entity.** { *; }
 
 # Keep Hilt generated classes
 -keep class dagger.hilt.** { *; }
 -keep class javax.inject.** { *; }
 
 # Keep llama.cpp JNI
--keep class com.pocketfinancer.inference.** { *; }
+-keep class com.stillcent.inference.** { *; }
 
 # Tink references these compile-time-only Error Prone annotations. They are
 # intentionally absent from the packaged runtime and safe for R8 to ignore.

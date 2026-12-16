@@ -14,7 +14,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PocketFinancer"
+rootProject.name = "StillCent"
 
 include(":app")
 include(":inference")

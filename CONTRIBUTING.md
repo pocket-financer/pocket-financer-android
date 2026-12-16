@@ -1,6 +1,6 @@
-# Contributing to Pocket Financer Android
+# Contributing to StillCent Android
 
-Pocket Financer Android uses short-lived feature branches, protected pull
+StillCent Android uses short-lived feature branches, protected pull
 requests, Conventional Commit titles, and automated Release Please releases.
 `main` must always remain tested and releasable.
 
