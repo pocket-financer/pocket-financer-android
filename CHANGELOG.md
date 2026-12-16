@@ -2,6 +2,27 @@
 
 All notable changes to StillCent are recorded here by Release Please.
 
+## [2.0.0](https://github.com/stillcent/stillcent-android/compare/v1.3.0...v2.0.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* rebrand to StillCent ([#69](https://github.com/stillcent/stillcent-android/issues/69))
+
+### Features
+
+* add 3-mode SMS processing and scheduled daily sync prompt ([#63](https://github.com/stillcent/stillcent-android/issues/63)) ([2dc69d0](https://github.com/stillcent/stillcent-android/commit/2dc69d04287f27e4cdefa2702c4d9a7feb8c3dd7))
+* add flexible evidence grounding in SMS validator ([#66](https://github.com/stillcent/stillcent-android/issues/66)) ([7003dd0](https://github.com/stillcent/stillcent-android/commit/7003dd05a5c7268d0e896ff417a31534ef45205f))
+* **alert-pipeline:** implement alert-pipeline/2 across :notifications, :data, :pipeline, :hardware, and :app ([#67](https://github.com/stillcent/stillcent-android/issues/67)) ([06b9814](https://github.com/stillcent/stillcent-android/commit/06b9814aff368591ed254e4a47a3ab8c04f26064))
+* Direction B (Rams Counterbalance) UX redesign (Phases 1-5) ([#60](https://github.com/stillcent/stillcent-android/issues/60)) ([1d99985](https://github.com/stillcent/stillcent-android/commit/1d99985d0e267f7462b25e146bfd409b8e210449))
+* rebrand to StillCent ([#69](https://github.com/stillcent/stillcent-android/issues/69)) ([f018edb](https://github.com/stillcent/stillcent-android/commit/f018edbe79f5ad56d3962bc36809fd027db569b4))
+
+
+### Bug Fixes
+
+* harden 3-mode SMS processing, daily sync prompt, and Home Sync UX ([#65](https://github.com/stillcent/stillcent-android/issues/65)) ([de41f10](https://github.com/stillcent/stillcent-android/commit/de41f103d02342c19eb72648159af99040baa929))
+* resolve remaining cleanup audit issues across pipeline, native, and UI ([#59](https://github.com/stillcent/stillcent-android/issues/59)) ([8bb5b88](https://github.com/stillcent/stillcent-android/commit/8bb5b88993800586ce7e80bf0191e2165ef4878f))
+
 ## [1.3.0](https://github.com/stillcent/stillcent-android/compare/v1.2.0...v1.3.0) (2026-12-02)
 
 
